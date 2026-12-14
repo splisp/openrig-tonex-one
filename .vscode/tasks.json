@@ -1,0 +1,19 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "cargo build (release, as README)",
+      "type": "shell",
+      "command": "cargo build --release --manifest-path tonex-one/software/Cargo.toml -p tonex-one-software",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "cargo test (core crates)",
+      "type": "shell",
+      "command": "cargo test --manifest-path core/Cargo.toml -p openrig-audio -p openrig-core -p openrig-midi -p openrig-fx -p openrig-nam",
+      "group": "test",
+      "problemMatcher": ["$rustc"]
+    }
+  ]
+}

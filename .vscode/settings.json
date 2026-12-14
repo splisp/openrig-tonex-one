@@ -1,0 +1,11 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "tonex-one/software/Cargo.toml",
+    "core/Cargo.toml"
+  ],
+  // Optional but recommended: debug from the dev profile instead of release
+  "rust-analyzer.cargo.buildScripts.enable": true,
+
+  "files.associations": { "*.ld": "linkerscript" },
+  "python.defaultInterpreterPath": "python3"
+}
