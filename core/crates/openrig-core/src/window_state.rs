@@ -74,8 +74,8 @@ impl WindowState {
             let inner_h = inner.height() * scale;
             if !outer_x.is_finite()
                 || !outer_y.is_finite()
-                || outer_x <= -30_000.0
-                || outer_y <= -30_000.0
+                || outer_x.abs() >= 20_000.0
+                || outer_y.abs() >= 20_000.0
             {
                 return prev.cloned();
             }
@@ -90,7 +90,7 @@ impl WindowState {
                     height: h,
                     maximized: true,
                 })
-            } else if inner_w >= 400.0 && inner_h >= 300.0 {
+            } else if (400.0..=16_000.0).contains(&inner_w) && (300.0..=16_000.0).contains(&inner_h) {
                 Some(WindowState {
                     x: outer_x.round(),
                     y: outer_y.round(),

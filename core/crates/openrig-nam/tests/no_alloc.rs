@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openrig_nam::resample::{Resampler, RoundTripPlan};
-use openrig_nam::{DecodedIr, IrConvolver, NamModel};
+use openrig_nam::NamModel;
 
 struct CountingAlloc;
 
@@ -78,17 +78,15 @@ fn model_process_and_reset_do_not_allocate() {
 }
 
 #[test]
-fn resampler_and_convolver_do_not_allocate() {
+fn resampler_does_not_allocate() {
     let plan = RoundTripPlan::new(44_100, 48_000, 48, 441);
     let mut down = plan.down::<2>(4096);
     let mut up = plan.up::<2>(plan.up_buffer_for(4096));
     let mut odd = Resampler::<1>::new(47_999, 48_000, 512);
-    let mut conv = IrConvolver::from_decoded(&DecodedIr::builtin_4x12(48_000), 48_000);
     let x = vec![[0.25f32, -0.25]; 4096];
     let mut y = vec![[0.0f32; 2]; 8192];
     let mono = vec![[0.1f32]; 512];
     let mut mono_out = vec![[0.0f32]; 1024];
-    let mut cab = vec![0.5f32; 1000];
     let ops = heap_ops(|| {
         for n in [441usize, 1, 1000, 77] {
             down.push(&x[..n]);
@@ -97,11 +95,9 @@ fn resampler_and_convolver_do_not_allocate() {
             let _ = (up.available(), up.input_needed(100), up.free());
             up.pull(&mut y[..n]);
             odd.process(&mono, &mut mono_out);
-            conv.process_in_place(&mut cab[..n.min(1000)]);
         }
         down.reset();
         up.reset();
-        conv.reset();
     });
     assert_eq!(ops, 0, "{ops} heap operations in the audio path");
 }

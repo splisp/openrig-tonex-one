@@ -2,7 +2,7 @@
 name = "openrig-core"
 description = "Hardware-agnostic OpenRig core: shell, theme, low-latency audio UI, GitHub auto-updater, askit.fun support wall, window state, single-instance guard, generic keyboard mapping, non-blocking file dialogs, and the Android runner"
 edition.workspace = true
-version = "1.33.3"
+version = "1.35.0"
 license.workspace = true
 
 [features]

@@ -70,13 +70,16 @@ pub fn form_row<R>(
             .inner;
     }
     let w = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let controls_w = (w - label_w - gap).max(120.0);
+    // Keep the label column fixed on the left and wrap controls cleanly inside the right column
+    // whenever a tablet/foldable window is narrower than a full single line (stays on one exact
+    // centerline when everything fits, e.g. desktop).
     ui.allocate_ui_with_layout(
         vec2(w, h),
-        egui::Layout::left_to_right(egui::Align::Center),
+        egui::Layout::left_to_right(egui::Align::TOP),
         |ui| {
             ui.set_min_height(h);
-            // egui places a dropdown as if it were `interact_size.y` tall, then draws it a button's
-            // height: with the theme's 5 px padding that is 3 px low. Use the real height in this row.
             ui.spacing_mut().interact_size.y = h;
             ui.allocate_ui_with_layout(
                 vec2(label_w, h),
@@ -90,7 +93,17 @@ pub fn form_row<R>(
                     );
                 },
             );
-            add(ui)
+            ui.allocate_ui_with_layout(
+                vec2(controls_w, h),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.set_min_height(h);
+                    ui.set_max_width(controls_w);
+                    ui.spacing_mut().interact_size.y = h;
+                    add(ui)
+                },
+            )
+            .inner
         },
     )
     .inner
@@ -208,7 +221,7 @@ pub fn paint_scrolling_text(
         ui.ctx().data_mut(|d| {
             d.remove::<f64>(hover_id);
         });
-        let truncated = truncate_galley_with_ellipsis(ui.painter(), text, font_id, color, box_w);
+        let truncated = truncate_galley_with_ellipsis(ui.painter(), &galley, text, font_id, color, box_w);
         let ty = clip_rect.center().y - truncated.size().y * 0.5;
         painter.galley(pos2(clip_rect.left(), ty), truncated, color);
         return;
@@ -245,42 +258,47 @@ pub fn paint_scrolling_text(
     painter.galley(pos2(clip_rect.left() - offset, y), galley, color);
 }
 
-/// Binary-searches the longest UTF-8 prefix of `text` that fits inside `max_w` with a trailing `"…"`.
+/// Finds the longest UTF-8 prefix of `text` that fits inside `max_w` with a trailing `"…"` using
+/// the already-shaped `galley` glyph positions (O(N) scan + 1 final layout instead of binary search).
 fn truncate_galley_with_ellipsis(
     painter: &egui::Painter,
+    galley: &egui::Galley,
     text: &str,
     font_id: egui::FontId,
     color: Color32,
     max_w: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    let char_offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    if char_offsets.is_empty() {
+    if text.is_empty() {
         return painter.layout_no_wrap(String::new(), font_id, color);
     }
-
-    let mut lo = 0usize;
-    let mut hi = char_offsets.len();
-    let mut best: Option<std::sync::Arc<egui::Galley>> = None;
-
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let end_byte = if mid == char_offsets.len() {
-            text.len()
-        } else {
-            char_offsets[mid]
-        };
-        let prefix = text[..end_byte].trim_end();
-        let candidate = format!("{prefix}…");
-        let g = painter.layout_no_wrap(candidate, font_id.clone(), color);
-        if g.size().x <= max_w + 0.5 {
-            best = Some(g);
-            lo = mid;
-        } else {
-            hi = mid - 1;
+    let ellipsis = painter.layout_no_wrap("…".to_owned(), font_id.clone(), color);
+    let budget = max_w + 0.5 - ellipsis.size().x;
+    if budget <= 0.0 {
+        return ellipsis;
+    }
+    let mut end_byte = 0usize;
+    if let Some(row) = galley.rows.first() {
+        let mut x = 0.0f32;
+        for ((byte_idx, ch), glyph) in text.char_indices().zip(row.glyphs.iter()) {
+            x += glyph.advance_width;
+            if x <= budget {
+                end_byte = byte_idx + ch.len_utf8();
+            } else {
+                break;
+            }
         }
     }
-
-    best.unwrap_or_else(|| painter.layout_no_wrap("…".to_owned(), font_id, color))
+    if end_byte == 0 {
+        return ellipsis;
+    }
+    let prefix = text[..end_byte].trim_end();
+    if prefix.is_empty() {
+        return ellipsis;
+    }
+    let mut candidate = String::with_capacity(prefix.len() + '…'.len_utf8());
+    candidate.push_str(prefix);
+    candidate.push('…');
+    painter.layout_no_wrap(candidate, font_id, color)
 }
 
 /// A clickable sidebar row: optional dim tag (e.g. `"2B"` or `"01"`), scrolling text,

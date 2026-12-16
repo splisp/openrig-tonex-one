@@ -33,9 +33,9 @@ pub fn remembers_any(store: &Path) -> bool {
 pub fn notice(ev: &BluetoothEvent, failed_before: &mut HashSet<String>) -> Option<String> {
     match ev {
         BluetoothEvent::Changed => None,
-        BluetoothEvent::Connected { id, name } => {
+        BluetoothEvent::Connected { id, .. } => {
             failed_before.remove(id);
-            Some(format!("Bluetooth controller connected: {name}."))
+            None
         }
         BluetoothEvent::Lost { name, .. } => Some(format!("Bluetooth controller {name} dropped out: reconnecting.")),
         BluetoothEvent::Failed { id, name, error } => {
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(notice(&fail, &mut failed).as_deref(), Some("Bluetooth controller M-VAVE Chocolate: out of range (trying again)."));
         assert_eq!(notice(&fail, &mut failed), None, "the retries say nothing more");
         let up = BluetoothEvent::Connected { id: "A".into(), name: "M-VAVE Chocolate".into() };
-        assert_eq!(notice(&up, &mut failed).as_deref(), Some("Bluetooth controller connected: M-VAVE Chocolate."));
+        assert_eq!(notice(&up, &mut failed), None);
         assert!(notice(&fail, &mut failed).is_some(), "a new failure after it was up is news again");
         assert_eq!(notice(&BluetoothEvent::Changed, &mut failed), None);
         assert!(notice(&BluetoothEvent::Lost { id: "A".into(), name: "M-VAVE Chocolate".into() }, &mut failed).unwrap().contains("reconnecting"));

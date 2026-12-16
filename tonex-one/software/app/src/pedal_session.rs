@@ -5,10 +5,11 @@
 //! Pure state, no MIDI: `TonexManager` feeds it the pedal's events, asks it which preset name to
 //! write, and shows the errors it returns.
 
-use pod_midi::tonex::{HelloReply, PedalErrorCode, PresetEntry, PresetNameStatus, TonexEvent, TonexMidi};
+use pod_midi::tonex::{HelloReply, PedalErrorCode, PresetEntry, PresetNameStatus};
+#[cfg(test)]
+use pod_midi::tonex_flash::flash_refusal;
 use pod_midi::tonex_proto::{self as proto, FEATURE_PRESET_NAMES, PRESET_NAME_MAX, PROTO_MAJOR, SESSION_FW};
 use std::collections::HashSet;
-use std::time::Duration;
 
 const SLOTS: usize = 16;
 
@@ -227,36 +228,10 @@ fn user_action(cmd: u8) -> Option<&'static str> {
     })
 }
 
-/// The error a flash backup, install or restore stops with when the pedal refused one of its
-/// commands (`0x40..=0x4B`), or `None` for any other event.
-pub fn flash_refusal(ev: &TonexEvent) -> Option<String> {
-    let TonexEvent::PedalError { cmd, code } = *ev else {
-        return None;
-    };
-    if !(0x40..=0x4B).contains(&cmd) {
-        return None;
-    }
-    Some(match code {
-        PedalErrorCode::Busy => "The pedal is busy with another firmware install or backup. Wait for it to finish, then try again.".into(),
-        PedalErrorCode::NotAllowed => {
-            "The pedal refused the flash command: it didn't count this connection as its editor. OpenRig has registered again; please try once more.".into()
-        }
-        other => format!("The pedal refused flash command 0x{cmd:02X} ({}). Reload the firmware in Step 1 and try again.", code_text(other)),
-    })
-}
-
-/// The next event for a flash job's wait loop; `Err` when the pedal refused one of the job's
-/// commands ([`flash_refusal`]), so the job stops at once instead of timing out.
-pub fn poll_flash(dev: &TonexMidi, timeout: Duration) -> Result<Option<TonexEvent>, String> {
-    match dev.poll_timeout(timeout) {
-        Some(ev) => flash_refusal(&ev).map_or(Ok(Some(ev)), Err),
-        None => Ok(None),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pod_midi::tonex::TonexEvent;
 
     fn hello(fw: (u8, u8, u8), features: u16) -> HelloReply {
         HelloReply { proto_major: 1, proto_minor: 0, role: 1, fw, slots: 16, active_slot: 0, blocks: 14, features, installed: true }

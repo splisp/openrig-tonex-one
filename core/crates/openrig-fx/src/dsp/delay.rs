@@ -306,6 +306,8 @@ pub struct Delay {
     fhc_r: f32,
     mix_slew: f32,
     fb_slew: f32,
+    duck_env: f32,
+    duck_gain: f32,
     drain_blocks: u32,
     trails_age: u32,
     /// Ring samples `[0, dirty)` may hold old echoes; the rest is silent.
@@ -368,6 +370,8 @@ impl Delay {
             fhc_r: 0.0,
             mix_slew: 0.0,
             fb_slew: 0.0,
+            duck_env: 0.0,
+            duck_gain: 1.0,
             drain_blocks: 0,
             trails_age: 0,
             dirty: 0,
@@ -478,6 +482,8 @@ impl Delay {
         self.hc_r = 0.0;
         self.mix_slew = 0.0;
         self.fb_slew = 0.0;
+        self.duck_env = 0.0;
+        self.duck_gain = 1.0;
         self.drain_blocks = 0;
         self.trails_age = 0;
         self.clear_req = false;
@@ -561,11 +567,12 @@ impl Delay {
         }) / 48)
             + 32;
 
-        let mut fb_tgt = b.p[1] as f32 * ((if mode == 5 { 0.35 } else { 0.85 }) / 127.0);
-        let mix_tgt = b.p[2] as f32 * (0.85 / 127.0);
+        let mut fb_tgt = b.p[1] as f32 * ((if mode == 5 { 0.50 } else { 0.96 }) / 127.0);
+        let mix_tgt = b.p[2] as f32 * (1.00 / 127.0);
         let p3 = b.p[3] as f32 * (1.0 / 127.0);
         let pingpong = mode == 1;
-        let kill_dry = tone.sanitized().kill_dry() && input_en;
+        let tone_s = tone.sanitized();
+        let kill_dry = tone_s.kill_dry() && input_en;
         let lo_c = self.lo_c;
         let hi_c = self.hi_c;
         let lp_c = match mode {
@@ -623,9 +630,38 @@ impl Delay {
         let (mut fhp_l, mut fhp_r) = (self.fhp_l, self.fhp_r);
         let (mut fhc_l, mut fhc_r) = (self.fhc_l, self.fhc_r);
 
+        let mut duck_g = if self.duck_gain > 0.0 { self.duck_gain } else { 1.0 };
+        let duck_step = if tone_s.dly_duck_cc > 0 {
+            let mut blk_pk = 0.0f32;
+            if input_en {
+                for i in 0..48 {
+                    blk_pk = blk_pk.max(f_abs(l[i])).max(f_abs(r[i]));
+                }
+            }
+            let mut env = self.duck_env;
+            env += (if blk_pk > env { 0.25 } else { 0.012 }) * (blk_pk - env);
+            self.duck_env = env;
+            let excess = env * tl_inv - 0.012;
+            let duck_tgt = if excess > 0.0 {
+                let depth = tone_s.dly_duck_cc as f32 * (0.94 / 127.0);
+                1.0 - depth * (excess / (excess + 0.032))
+            } else {
+                1.0
+            };
+            (duck_tgt - duck_g) * (1.0 / 48.0)
+        } else if duck_g < 0.9999 {
+            self.duck_env *= 0.9;
+            (1.0 - duck_g) * (1.0 / 48.0)
+        } else {
+            self.duck_env = 0.0;
+            duck_g = 1.0;
+            0.0
+        };
+
         for i in 0..48 {
             mix += 0.008 * (mix_tgt - mix);
             fb += 0.008 * (fb_tgt - fb);
+            duck_g += duck_step;
 
             let (tap_l, tap_r);
             if mode == 6 {
@@ -787,12 +823,13 @@ impl Delay {
                 dr[at(wr)] = fxs_st(feed_r + br * fb);
             }
 
+            let w_mix = mix * duck_g;
             if kill_dry {
-                l[i] = wl * mix;
-                r[i] = wrs * mix;
+                l[i] = wl * w_mix;
+                r[i] = wrs * w_mix;
             } else {
-                l[i] = dry_l + wl * mix;
-                r[i] = dry_r + wrs * mix;
+                l[i] = dry_l + wl * w_mix;
+                r[i] = dry_r + wrs * w_mix;
             }
 
             wr += 1;
@@ -800,6 +837,7 @@ impl Delay {
                 wr = 0;
             }
         }
+        self.duck_gain = duck_g;
         self.wr = wr;
         self.mod_ph = mph;
         self.lp_l = lp_l;

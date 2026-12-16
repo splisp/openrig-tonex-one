@@ -20,7 +20,8 @@ Edit the README **here**, never only in a clone of the public repo, or the next 
    - `core`: `crates/openrig-core`, `crates/openrig-audio`, `crates/openrig-midi`, `crates/openrig-fx`,
      `crates/openrig-nam` (openrig-core needs openrig-midi, and its `fx` card needs openrig-fx, which
      needs openrig-nam: public since v1.4.76), `crates/pod-tone3000` (the TONE3000 client: the app
-     uses core's since feat/android, its own copy is gone), `packaging` (all of it: `package.ps1` and
+     uses core's since feat/android, its own copy is gone), `crates/openrig-tone3000` (the TONE3000
+     browser, v1.5.14), `crates/openrig-device`, `crates/openrig-usb`, `vendor`, `packaging` (all of it: `package.ps1` and
      `package-macos.sh` load `release-hygiene.*` from there), `ADOPTION.md`, `Cargo.lock`
    - this repo (all tracked files) as `tonex-one/software/`
    - `nam-a2`: `fw`, `docs/pedal-guide.md`, `docs/sysex-protocol.md`, `docs/sysex-catalog.json` (pod-midi's

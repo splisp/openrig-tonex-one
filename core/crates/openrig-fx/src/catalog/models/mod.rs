@@ -8,6 +8,7 @@ mod delay;
 mod drive;
 mod drive2;
 mod eq;
+mod ext;
 mod feedback;
 mod filter;
 mod freeze;
@@ -24,13 +25,14 @@ use super::format::{Curve, Dec, Format, Map, Pow2, Special, Unit};
 use super::{FamilySpec, ParamSpec, Preset};
 
 /// Every family, in [`super::Family::ALL`] order.
-pub(super) static FAMILIES: [FamilySpec; 17] = [
+pub(super) static FAMILIES: [FamilySpec; 18] = [
     gate::FAMILY,
     comp::FAMILY,
     drive::FAMILY,
     drive2::FAMILY,
     feedback::FAMILY,
     eq::FAMILY,
+    ext::FAMILY,
     filter::FAMILY,
     mod1::FAMILY,
     mod2::FAMILY,

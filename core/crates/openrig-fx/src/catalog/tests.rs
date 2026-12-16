@@ -18,6 +18,8 @@ fn firmware_switch(f: Family) -> Vec<Option<u8>> {
         Family::Feedback => assignable(8, |s| s),
         // fx_process_eq: 0..3 tone stacks, 4..7 multi-band.
         Family::Eq => assignable(8, |s| s),
+        // FXCAT_EXT: sub 0 = Dynamic EQ (v1.3.61); other subs are currently pass-through.
+        Family::Ext => (0..8u8).map(|s| (s == 0).then_some(0)).collect(),
         // fx_process_filter: 2 = pedal, 4 = LFO, 1 = env down, 2 | 3 band-pass, else auto-wah.
         Family::Filter => assignable(5, |_| 0),
         // fx_process_mod: 1..4 explicit, else stereo chorus.
@@ -28,8 +30,8 @@ fn firmware_switch(f: Family) -> Vec<Option<u8>> {
         Family::Pitch => assignable(8, |_| 1),
         // fx_process_delay_trails: 7 = Reverse (v1.3.53; before it ran the plain path).
         Family::Delay => assignable(8, |s| s),
-        // fx_process_reverb_trails: 1..6 explicit, else hall.
-        Family::Reverb => assignable(7, |_| 0),
+        // fx_process_reverb_trails: 0..7 explicit (7 Shimmer Plate since v1.3.71).
+        Family::Reverb => assignable(8, |s| s),
         // acoustic_process: voice >= 6 -> 0.
         Family::Acoustic => assignable(6, |_| 0),
         // freeze_process: `sub & 1`.
@@ -93,6 +95,7 @@ const IDS: &[&str] = &[
     "feedback.fundamental", "feedback.octave", "feedback.octave_fifth", "feedback.two_octaves",
     "feedback.hold_fundamental", "feedback.hold_octave", "feedback.hold_octave_fifth", "feedback.hold_two_octaves",
     "eq.three_band", "eq.mid_scoop", "eq.british", "eq.tilt", "eq.param3", "eq.graphic10", "eq.param10", "eq.mesa5",
+    "ext.dyneq",
     "filter.autowah", "filter.funk_wah", "filter.crybaby", "filter.qtron", "filter.lfo",
     "mod.chorus", "mod.tri_chorus", "mod.flanger", "mod.jet_flanger", "mod.vibrato",
     "mod2.phaser4", "mod2.phaser8", "mod2.univibe", "mod2.opto_trem", "mod2.harmonic_trem", "mod2.rotary",
@@ -100,7 +103,7 @@ const IDS: &[&str] = &[
     "pitch.glide",
     "delay.tape", "delay.pingpong", "delay.digital", "delay.bbd", "delay.mod", "delay.slapback", "delay.four_tap",
     "delay.reverse",
-    "reverb.hall", "reverb.plate", "reverb.spring", "reverb.room", "reverb.shimmer", "reverb.studio_plate", "reverb.cloud",
+    "reverb.hall", "reverb.plate", "reverb.spring", "reverb.room", "reverb.shimmer", "reverb.studio_plate", "reverb.cloud", "reverb.shimmer_plate",
     "acoustic.dreadnought", "acoustic.jumbo", "acoustic.parlor", "acoustic.nylon", "acoustic.dread12", "acoustic.jumbo12",
     "freeze.latch", "freeze.momentary",
     "amp.twin", "amp.bassman", "amp.jc120", "amp.dumble", "amp.ac30", "amp.plexi", "amp.jcm800", "amp.rockerverb",
@@ -142,9 +145,9 @@ fn model_counts() {
     let counts: Vec<(Family, usize)> = families().iter().map(|f| (f.family, f.models.len())).collect();
     use Family::*;
     #[rustfmt::skip]
-    let want = vec![(Gate, 3), (Comp, 8), (Drive, 7), (Drive2, 3), (Feedback, 8), (Eq, 8), (Filter, 5), (Mod, 5), (Mod2, 6), (Pitch, 8), (Delay, 8), (Reverb, 7), (Acoustic, 6), (Freeze, 2), (Amp, 16), (Cab, 17), (Nam, 1)];
+    let want = vec![(Gate, 3), (Comp, 8), (Drive, 7), (Drive2, 3), (Feedback, 8), (Eq, 8), (Ext, 1), (Filter, 5), (Mod, 5), (Mod2, 6), (Pitch, 8), (Delay, 8), (Reverb, 8), (Acoustic, 6), (Freeze, 2), (Amp, 16), (Cab, 17), (Nam, 1)];
     assert_eq!(counts, want);
-    assert_eq!(models().count(), 118);
+    assert_eq!(models().count(), 120);
 }
 
 /// Every knob of every model and every setting outside the knobs.
@@ -246,9 +249,9 @@ fn firmware_formula_spot_checks() {
     assert_eq!(knob("gate.expander", 1).format(127), "31.0:1", "slope capped at 30");
     assert_eq!(knob("gate.expander", 3).format(127), "120 ms");
     assert_eq!(knob("delay.tape", 0).format(127), "2.00 s");
-    assert_eq!(knob("delay.tape", 2).format(127), "85%");
+    assert_eq!(knob("delay.tape", 2).format(127), "100%");
     assert_eq!(knob("delay.slapback", 0).format(127), "150 ms");
-    assert_eq!(knob("delay.slapback", 1).format(127), "35%");
+    assert_eq!(knob("delay.slapback", 1).format(127), "50%");
     assert_eq!(knob("reverb.hall", 2).format(127), "78%");
     assert_eq!(knob("amp.twin", 3).format(64), "+0.1 dB");
     assert_eq!(knob("amp.twin", 2).format(64), "0.0 dB");
@@ -353,7 +356,7 @@ fn defaults_match_the_firmware_default_chain() {
         (Family::Nam, 0, [64, 64, 127, 0]),
         (Family::Eq, 0, [64, 64, 64, 64]),
         (Family::Mod, 0, [28, 52, 48, 24]),
-        (Family::Delay, 1, [84, 46, 36, 72]),
+        (Family::Delay, 1, [46, 46, 36, 72]),
         (Family::Reverb, 0, [62, 54, 34, 96]),
         (Family::Pitch, 0, [72, 108, 92, 48]),
         (Family::Filter, 0, [68, 78, 64, 108]),

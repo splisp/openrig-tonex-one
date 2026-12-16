@@ -207,6 +207,17 @@ pub fn slot_to_chain(slot: &SlotBackup) -> Chain {
         notes: slot.notes.clone(),
         volume: slot.telem.volume,
         bpm: slot.fx.tempo.as_ref().map(|t| t.bpm()),
+        split: openrig_fx::chain::SplitCfg {
+            enabled: slot.fx.split.enabled,
+            crossover: slot.fx.split.split_type == 1,
+            xover_cc: slot.fx.split.xover_cc & 0x7F,
+            level_a: slot.fx.split.level_a & 0x7F,
+            level_b: slot.fx.split.level_b & 0x7F,
+            pan_a: slot.fx.split.pan_a & 0x7F,
+            pan_b: slot.fx.split.pan_b & 0x7F,
+            invert_b: (slot.fx.split.flags & 1) != 0,
+            blend_cc: slot.fx.split.blend_cc & 0x7F,
+        },
         blocks,
         ..Chain::default()
     }
@@ -217,6 +228,25 @@ pub fn chain_to_slot(chain: &Chain, idx: usize, fw: Option<(u8, u8, u8)>) -> Slo
     let mut s = base_slot(idx, &chain.name, (idx % 8) as u8, fw);
     s.notes = chain.notes.clone();
     s.telem.volume = chain.volume;
+    s.fx.split = pod_midi::tonex::TonexSplitCfg {
+        enabled: chain.split.enabled,
+        split_type: u8::from(chain.split.crossover),
+        xover_cc: chain.split.xover_cc & 0x7F,
+        level_a: chain.split.level_a & 0x7F,
+        level_b: chain.split.level_b & 0x7F,
+        pan_a: chain.split.pan_a & 0x7F,
+        pan_b: chain.split.pan_b & 0x7F,
+        flags: u8::from(chain.split.invert_b),
+        blend_cc: chain.split.blend_cc & 0x7F,
+    };
+    if let Some(bpm) = chain.bpm {
+        let bpm_x10 = (bpm * 10.0).round().clamp(400.0, 2400.0) as u16;
+        let t = s.fx.tempo.get_or_insert_with(|| pod_midi::tonex_tempo::TonexTempoState {
+            cfg: pod_midi::tonex_tempo::TonexTempoCfg::default(),
+            bpm_x10,
+        });
+        t.bpm_x10 = bpm_x10;
+    }
     s.empty = false;
     for blk in 0..FX_NUM_BLOCKS {
         s.fx.blocks[blk].enabled = false;
@@ -1168,5 +1198,29 @@ mod tests {
         );
         assert!(banks.iter().any(|b| b.name == "Showcase"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_and_bpm_survive_slot_chain_roundtrip() {
+        let mut slot = base_slot(0, "Parallel Lead", 3, Some((1, 3, 66)));
+        slot.fx.split = pod_midi::tonex::TonexSplitCfg {
+            enabled: true,
+            split_type: 1,
+            xover_cc: 72,
+            level_a: 100,
+            level_b: 88,
+            pan_a: 20,
+            pan_b: 108,
+            flags: 1,
+            blend_cc: 52,
+        };
+        slot.fx.tempo.as_mut().unwrap().bpm_x10 = 1385;
+        let chain = slot_to_chain(&slot);
+        assert!(chain.split.enabled && chain.split.crossover && chain.split.invert_b);
+        assert_eq!(chain.split.xover_cc, 72);
+        assert_eq!(chain.bpm, Some(138.5));
+        let back = chain_to_slot(&chain, 0, Some((1, 3, 66)));
+        assert_eq!(back.fx.split, slot.fx.split);
+        assert_eq!(back.fx.tempo.unwrap().bpm_x10, 1385);
     }
 }

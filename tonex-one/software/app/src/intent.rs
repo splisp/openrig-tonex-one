@@ -4,14 +4,20 @@ use pod_midi::map::{Control, Light, Press, Target};
 use std::path::PathBuf;
 
 pub enum Intent {
-    Tone3000(crate::tone3000::Request),
+    Tone3000(openrig_tone3000::Request),
+    /// A TONE3000 file to load (already on this computer: the window's Load).
+    Tone3000Load(openrig_tone3000::Loaded),
     MidiReconnect,
     /// Show (and edit) this controller's map in the MIDI menu.
     MidiShowController(crate::midi_surface::Shown),
-    /// The Bluetooth section / modal was opened: start Bluetooth.
+    /// Ignore or re-enable a host MIDI input port (remembered across restarts, #37).
+    MidiSetPortIgnored { port: String, ignored: bool },
+    /// Re-enable all previously ignored host MIDI input ports (#37).
+    MidiClearIgnoredPorts,
+    /// The Controllers panel's Bluetooth section showed with Bluetooth not started: start it.
     BluetoothStart,
-    /// Open the standalone Bluetooth LE MIDI modal (and start Bluetooth).
-    OpenBluetooth,
+    /// Open the Controllers panel (MIDI, Bluetooth, keys) and start Bluetooth.
+    OpenControllers,
     MidiLearn(Target),
     /// "Learn MIDI for Hold…": the button learned runs this when held 0.6 s.
     MidiLearnHold(Target),
@@ -57,6 +63,8 @@ pub enum Intent {
     FirmwareBootRam,
     FirmwareBackupStock,
     FirmwareCancelBackup,
+    /// Keep (`true`) or discard a stock backup that was waiting for the user's OK (#31).
+    FirmwareSettleBackup(std::path::PathBuf, bool),
     FirmwareExportBackupCopy,
     /// Opens the file manager on the stock backup's folder, the file selected.
     FirmwareShowBackupFile(std::path::PathBuf),
@@ -80,7 +88,7 @@ pub enum PickedFile {
 
 #[derive(Default)]
 pub struct UiState {
-    pub tone3000: crate::views::tone3000::Draft,
+    pub tone3000: openrig_tone3000::BrowserUi,
     /// A MIDI learn waiting on "the pedal's MIDI memory is full".
     pub midi_full_prompt: Option<Target>,
     /// The "Assign MIDI manually" dialog, while open.

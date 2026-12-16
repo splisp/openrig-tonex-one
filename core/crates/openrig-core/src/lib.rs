@@ -18,6 +18,7 @@ pub mod adaptive;
 pub mod auto_backup;
 pub mod bluetooth_panel;
 pub mod controller_display;
+pub mod controllers;
 #[cfg(feature = "files")]
 pub mod files;
 #[cfg(feature = "fx")]
@@ -26,8 +27,10 @@ pub mod icons;
 pub mod key_map;
 pub mod layout;
 pub mod mapping;
+pub mod menu_guard;
 pub mod meta;
 pub mod meters;
+pub mod midi_ports;
 pub mod platform;
 pub mod press;
 pub mod rig;

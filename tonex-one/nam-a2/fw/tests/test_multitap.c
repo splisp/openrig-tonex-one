@@ -221,6 +221,52 @@ static void test_settings_reach_the_runtime_only_when_changed(void) {
     CHECK(fabsf(g_mtap[0].gl[2] + g_mtap[0].gr[2] - 10.0f * MTAP_LEVEL_MAX / 127.0f) < 1e-6f);
 }
 
+static void test_delay_ducking_ducks_while_playing_and_blooms_in_pauses(void) {
+    printf("Delay Ducking attenuates wet while playing and blooms in pauses without killing feedback\n");
+    const int n = SR * 2;
+    float *wl_off = calloc(n, sizeof(float)), *wl_on = calloc(n, sizeof(float));
+    fx_block_t b = { 1u, (uint8_t)((FXCAT_DELAY << 3) | 2u), { 28u, 76u, 127u, 127u } }; /* Crisp Digital ~180 ms */
+    for (int pass = 0; pass < 2; pass++) {
+        setup();
+        fx_tone_cfg_t t;
+        fx_tone_default(&t);
+        t.dly_duck_cc = pass ? 127u : 0u;
+        fx_set_tone_cfg(&t);
+        fx_set_delay_needs(fx_delay_need(&b, 0), 0u);
+        float *dst = pass ? wl_on : wl_off;
+        for (int i = 0; i < n; i += BLK) {
+            float l[BLK], r[BLK], dry[BLK];
+            for (int j = 0; j < BLK; j++) {
+                int s = i + j;
+                /* Play steady chord for first 0.7 s, then stop so repeats bloom */
+                float x = (s < (int)(0.7f * SR)) ? 0.35f * sinf(6.2831853f * 330.0f * (float)s / SR) : 0.0f;
+                l[j] = r[j] = dry[j] = x;
+            }
+            fx_process_delay(0, l, r, &b);
+            for (int j = 0; j < BLK && i + j < n; j++) dst[i + j] = l[j] - dry[j];
+        }
+    }
+    /* Measure RMS during active playing (0.35..0.65 s) vs pause bloom (0.95..1.25 s) */
+    double play_off = 0.0, play_on = 0.0, tail_off = 0.0, tail_on = 0.0;
+    for (int i = (int)(0.35f * SR); i < (int)(0.65f * SR); i++) {
+        play_off += wl_off[i] * wl_off[i];
+        play_on  += wl_on[i]  * wl_on[i];
+    }
+    for (int i = (int)(0.95f * SR); i < (int)(1.25f * SR); i++) {
+        tail_off += wl_off[i] * wl_off[i];
+        tail_on  += wl_on[i]  * wl_on[i];
+    }
+    double duck_db = 10.0 * log10((play_on + 1e-12) / (play_off + 1e-12));
+    double bloom_db = 10.0 * log10((tail_on + 1e-12) / (tail_off + 1e-12));
+    printf("  while playing: %+.1f dB | during pause bloom: %+.1f dB\n", duck_db, bloom_db);
+    CHECK(duck_db < -12.0);
+    CHECK(bloom_db > -3.5);
+    fx_tone_cfg_t t;
+    fx_tone_default(&t);
+    fx_set_tone_cfg(&t);
+    free(wl_off); free(wl_on);
+}
+
 int main(void) {
     test_no_settings_is_the_original();
     test_editable_defaults_sound_the_same();
@@ -229,6 +275,7 @@ int main(void) {
     test_pan_and_level();
     test_feedback_never_runs_away();
     test_settings_reach_the_runtime_only_when_changed();
+    test_delay_ducking_ducks_while_playing_and_blooms_in_pauses();
     printf(g_failed ? "test_multitap: FAILED\n" : "test_multitap: all passed\n");
     return g_failed;
 }

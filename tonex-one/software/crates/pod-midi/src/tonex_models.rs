@@ -9,8 +9,8 @@
 
 use crate::tonex::{
     fx_block_to_cat, fx_slot_index, FXCAT_ACOUSTIC, FXCAT_COMP, FXCAT_DELAY, FXCAT_DRIVE, FXCAT_DRIVE2, FXCAT_EQ,
-    FXCAT_FEEDBACK, FXCAT_FILTER, FXCAT_FREEZE, FXCAT_GATE, FXCAT_MOD, FXCAT_MOD2, FXCAT_PITCH, FXCAT_REVERB, FX_CAB1,
-    FX_CAB2, FX_NAM1, FX_NAM2, FX_NUM_BLOCKS,
+    FXCAT_EXT, FXCAT_FEEDBACK, FXCAT_FILTER, FXCAT_FREEZE, FXCAT_GATE, FXCAT_MOD, FXCAT_MOD2, FXCAT_PITCH, FXCAT_REVERB,
+    FX_CAB1, FX_CAB2, FX_NAM1, FX_NAM2, FX_NUM_BLOCKS,
 };
 use crate::tonex_comp::COMP_MODELS;
 
@@ -20,37 +20,38 @@ pub const CAT_AMP: u8 = 32;
 pub const CAT_CAB: u8 = 33;
 
 /// Model pickers: index = model byte.
-pub const GATE_MODELS: [&str; 3] = ["Classic Gate", "Hard Metal Gate", "Downward Expander (Sentry/Zuul)"];
+pub const GATE_MODELS: [&str; 3] = ["Classic Gate", "Hard Metal Gate", "Downward Expander"];
 pub const DRIVE_MODELS: [&str; 7] =
-    ["TS808 Overdrive", "Klon Centaur", "ProCo RAT", "Big Muff Fuzz", "Bluesbreaker", "Treble Booster", "Boss SD-1 Super OD"];
+    ["Green 808 Overdrive", "Mythic Centaur OD", "Rodent Distortion", "Big Pi Fuzz", "Brit Blues OD", "Treble Booster", "Yellow Super OD"];
 pub const FILTER_MODELS: [&str; 5] =
-    ["Auto-Wah (Env Up)", "Funk Wah (Env Down)", "CryBaby Manual Wah", "Q-Tron Bandpass", "LFO Auto-Filter"];
+    ["Auto-Wah (Env Up)", "Funk Wah (Env Down)", "Classic Manual Wah", "Envelope Bandpass", "LFO Auto-Filter"];
 pub const MOD_MODELS: [&str; 5] = ["Stereo Chorus", "Tri-Chorus", "Classic Flanger", "Jet Thru-Zero Flanger", "Pitch Vibrato"];
 pub const MOD2_MODELS: [&str; 6] =
-    ["4-Stage Phaser", "8-Stage Phaser", "Uni-Vibe", "Optical Tremolo", "Harmonic Tremolo", "Rotary Speaker"];
+    ["4-Stage Phaser", "8-Stage Phaser", "Optical Vibe", "Optical Tremolo", "Harmonic Tremolo", "Rotary Speaker"];
 pub const PITCH_MODELS: [&str; 8] = [
     "Octave Down (-1)",
     "Octave Up (+1)",
     "Organ (-1 & +1)",
     "Detune Doubler",
-    "Whammy Pitch",
+    "Pitch Pedal",
     "Drop Tune (0..-12 st)",
     "Intelligent Harmonizer",
     "Pitch Glide",
 ];
 pub const DELAY_MODELS: [&str; 8] =
     ["Tape Stereo", "Ping-Pong", "Crisp Digital", "Analog BBD", "Modulated Delay", "Slapback", "4-Tap Modulated", "Reverse"];
-pub const REVERB_MODELS: [&str; 7] =
-    ["Hall", "Plate", "Spring", "Studio Room", "Ambient Shimmer (+1 Oct)", "Studio Plate", "Cloud"];
+pub const REVERB_MODELS: [&str; 8] =
+    ["Hall", "Plate", "Spring", "Studio Room", "Ambient Shimmer (+1 Oct)", "Studio Plate", "Cloud", "Shimmer Plate"];
 pub const ACOUSTIC_MODELS: [&str; 6] = ["Dreadnought", "Jumbo", "Parlor", "Nylon", "12-String Dread", "12-String Jumbo"];
+pub const EXT_MODELS: [&str; 1] = ["Dynamic EQ"];
 pub const FREEZE_MODELS: [&str; 2] = ["Latch (Tap to Hold)", "Momentary (Hold to Sustain)"];
-pub const DRIVE2_MODELS: [&str; 3] = ["RC Booster", "Fuzz Face (Germanium)", "Fuzz Face (Silicon)"];
+pub const DRIVE2_MODELS: [&str; 3] = ["Clean RC Boost", "Classic Fuzz (Germanium)", "Classic Fuzz (Silicon)"];
 /// The EQ's voicings, grouped as its picker shows them: (heading, [(model byte, name)]).
 pub const EQ_VOICING_GROUPS: [(&str, &[(u8, &str)]); 2] = [
     ("Tone stacks", &[(0, "3-Band Amp Stack"), (1, "Modern Mid-Scoop"), (2, "Warm British"), (3, "Studio Tilt")]),
     (
         "Multi-band",
-        &[(4, "3-Band Parametric"), (5, "10-Band Graphic"), (6, "5 / 10-Band Parametric"), (7, "5-Band Mesa Mark GEQ")],
+        &[(4, "3-Band Parametric"), (5, "10-Band Graphic"), (6, "5 / 10-Band Parametric"), (7, "5-Band Mark Graphic")],
     ),
 ];
 /// The Feedbacker's harmonics (model bits 0..1); bit 2 ([`crate::tonex::FEEDBACK_HOLD`]) is Hold.
@@ -75,43 +76,43 @@ const fn listed(model: u8, short: &'static str, name: &'static str, group: &'sta
 /// The Amp blocks: model 0 is the NAM capture, 1..16 the built-in amps.
 pub const AMP_MODELS: [ListedModel; 17] = [
     listed(0, "NAM Capture", "NAM A2-Lite Capture (.nam / .namb)", "Neural Capture"),
-    listed(1, "Twin Reverb '65", "Fender '65 Twin Reverb (Blackface Clean)", "Guitar · Clean & Blues"),
-    listed(2, "Bassman '59", "Fender '59 Bassman Tweed (Warm Blues Breakup)", "Guitar · Clean & Blues"),
-    listed(3, "Roland JC-120", "Roland JC-120 Jazz Chorus (Pristine Solid-State)", "Guitar · Clean & Blues"),
-    listed(4, "Dumble ODS", "Dumble Overdrive Special (Smooth Fusion Lead)", "Guitar · Clean & Blues"),
-    listed(5, "Vox AC30", "Vox AC30 Top Boost (British Class-A EL84 Chime)", "Guitar · British Crunch"),
-    listed(6, "Marshall Plexi", "Marshall 1959 Super Lead Plexi (Classic Rock)", "Guitar · British Crunch"),
-    listed(7, "Marshall JCM800", "Marshall JCM800 2203 (80s Hard Rock Crunch)", "Guitar · British Crunch"),
-    listed(8, "Orange Rockerverb", "Orange Rockerverb 100 (Thick British Crunch)", "Guitar · British Crunch"),
-    listed(9, "Dual Rectifier", "Mesa Boogie Dual Rectifier (Modern High-Gain)", "Guitar · High-Gain & Metal"),
-    listed(10, "Mesa Mark V", "Mesa Boogie Mark IIC+ / Mark V (Tight Liquid Lead)", "Guitar · High-Gain & Metal"),
-    listed(11, "Peavey 5150", "Peavey 5150 / EVH 5150 III (Blistering Metal)", "Guitar · High-Gain & Metal"),
-    listed(12, "Soldano SLO-100", "Soldano SLO-100 (Singing High-Gain Harmonics)", "Guitar · High-Gain & Metal"),
-    listed(13, "Friedman BE-100", "Friedman BE-100 (Hot-Rodded British Plexi)", "Guitar · High-Gain & Metal"),
-    listed(14, "Diezel VH4", "Diezel VH4 Ch 3 (Percussive Prog Metal)", "Guitar · High-Gain & Metal"),
-    listed(15, "Ampeg SVT Bass", "Ampeg SVT Classic (300W Tube Bass Amp)", "BASS AMPS · All FX & Crossover Split Shared"),
-    listed(16, "Darkglass B7K", "Darkglass B7K Ultra (Modern Metal Bass Drive)", "BASS AMPS · All FX & Crossover Split Shared"),
+    listed(1, "US Twin '65", "US '65 Twin Clean (Blackface Clean)", "Guitar · Clean & Blues"),
+    listed(2, "US Tweed '59", "US '59 Tweed 4x10 (Warm Blues Breakup)", "Guitar · Clean & Blues"),
+    listed(3, "Jazz Clean 120", "Stereo Jazz 120 (Pristine Solid-State)", "Guitar · Clean & Blues"),
+    listed(4, "Boutique ODS", "Boutique Overdrive Special (Smooth Fusion Lead)", "Guitar · Clean & Blues"),
+    listed(5, "Brit Class-A 30", "Brit Class-A 30 Top Boost (EL84 Chime)", "Guitar · British Crunch"),
+    listed(6, "Brit Plexi '59", "Brit 1959 Super Lead Plexi (Classic Rock)", "Guitar · British Crunch"),
+    listed(7, "Brit 800", "Brit 2203 800 (80s Hard Rock Crunch)", "Guitar · British Crunch"),
+    listed(8, "Citrus Rocker 100", "Citrus Rocker 100 (Thick British Crunch)", "Guitar · British Crunch"),
+    listed(9, "Cali Dual Recto", "Cali Dual Recto (Modern High-Gain)", "Guitar · High-Gain & Metal"),
+    listed(10, "Cali Mark Lead", "Cali Mark IIC+ / V (Tight Liquid Lead)", "Guitar · High-Gain & Metal"),
+    listed(11, "US 5150 Lead", "US 5150 High-Gain (Blistering Metal)", "Guitar · High-Gain & Metal"),
+    listed(12, "SLO-100 Lead", "US SLO-100 (Singing High-Gain Harmonics)", "Guitar · High-Gain & Metal"),
+    listed(13, "Hot-Rod BE-100", "Boutique BE-100 (Hot-Rodded British Plexi)", "Guitar · High-Gain & Metal"),
+    listed(14, "German VH4 Ch3", "German VH4 Ch 3 (Percussive Prog Metal)", "Guitar · High-Gain & Metal"),
+    listed(15, "SVT Classic Bass", "Classic 300W Tube Bass Amp", "BASS AMPS · All FX & Crossover Split Shared"),
+    listed(16, "Modern B7K Bass", "Modern B7K Bass Drive", "BASS AMPS · All FX & Crossover Split Shared"),
 ];
 
 /// The Cab blocks: model 0 is the custom IR, 1..16 the built-in cabs.
 pub const CAB_MODELS: [ListedModel; 17] = [
     listed(0, "Custom .wav IR", "Custom Uploaded .wav Impulse Response", "Custom IR"),
-    listed(1, "Mesa 4x12 V30", "Mesa Boogie Rectifier 4x12 (Celestion Vintage 30)", "Guitar · 4x12 Cabinets"),
-    listed(2, "Marshall 4x12 GB", "Marshall 1960A 4x12 (Celestion Greenback G12M-25)", "Guitar · 4x12 Cabinets"),
-    listed(3, "Marshall 4x12 T75", "Marshall 1960B 4x12 (Celestion G12T-75)", "Guitar · 4x12 Cabinets"),
-    listed(4, "EVH 5150 4x12", "EVH 5150 III 4x12 (Celestion G12EVH)", "Guitar · 4x12 Cabinets"),
-    listed(5, "Orange PPC412", "Orange PPC412 4x12 (Celestion Vintage 30 Dark)", "Guitar · 4x12 Cabinets"),
-    listed(6, "Bogner Uberkab", "Bogner Uberkab 4x12 (Celestion V30 + G12T-75 Mix)", "Guitar · 4x12 Cabinets"),
-    listed(7, "Friedman 4x12", "Friedman 4x12 (Celestion Greenback + V30 Mix)", "Guitar · 4x12 Cabinets"),
-    listed(8, "Fender Twin 2x12", "Fender '65 Twin 2x12 Open-Back (Jensen C12K)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(9, "Vox AC30 2x12", "Vox AC30 2x12 Open-Back (Celestion Alnico Blue)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(10, "Mesa 2x12 V30", "Mesa Boogie 2x12 Horizontal (Celestion Vintage 30)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(11, "Roland JC 2x12", "Roland JC-120 2x12 Open-Back (Clean Hi-Fi)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(12, "Bassman 4x10", "Fender '59 Bassman 4x10 Open-Back (Jensen P10R)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(13, "Tweed 1x12", "Fender Tweed Deluxe 1x12 Open-Back (Jensen P12Q)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(14, "Creamback 1x12", "Boutique 1x12 (Celestion Creamback G12M-65)", "Guitar · 2x12 & 1x12 Cabinets"),
-    listed(15, "Ampeg 8x10 Bass", "Ampeg SVT-810E 8x10 Fridge (Classic Rock Bass)", "BASS CABINETS"),
-    listed(16, "4x10+Horn Bass", "Aguilar / Ampeg 4x10 + Tweeter (Modern Bass)", "BASS CABINETS"),
+    listed(1, "Cali 4x12 V30", "Cali Oversized 4x12 (Vintage 30)", "Guitar · 4x12 Cabinets"),
+    listed(2, "Brit 4x12 GB", "Brit 1960A 4x12 (Greenback 25W)", "Guitar · 4x12 Cabinets"),
+    listed(3, "Brit 4x12 T75", "Brit 1960B 4x12 (75W Ceramic)", "Guitar · 4x12 Cabinets"),
+    listed(4, "5150 4x12", "5150 4x12 (Modern Ceramic)", "Guitar · 4x12 Cabinets"),
+    listed(5, "Citrus 4x12", "Citrus 4x12 (Dark Vintage 30)", "Guitar · 4x12 Cabinets"),
+    listed(6, "Uber 4x12 Mix", "German Uber 4x12 (V30 + T75 Mix)", "Guitar · 4x12 Cabinets"),
+    listed(7, "Hot-Rod 4x12", "Boutique 4x12 (Greenback + V30 Mix)", "Guitar · 4x12 Cabinets"),
+    listed(8, "US Twin 2x12", "US '65 Twin 2x12 Open-Back (Ceramic)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(9, "Brit 2x12 Blue", "Brit Class-A 2x12 Open-Back (Alnico Blue)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(10, "Cali 2x12 V30", "Cali 2x12 Horizontal (Vintage 30)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(11, "Jazz 2x12 Clean", "Jazz 120 2x12 Open-Back (Clean Hi-Fi)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(12, "Tweed 4x10", "US '59 Tweed 4x10 Open-Back (Alnico)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(13, "Tweed 1x12", "US Tweed Deluxe 1x12 Open-Back", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(14, "Creamback 1x12", "Boutique 1x12 (65W Creamback)", "Guitar · 2x12 & 1x12 Cabinets"),
+    listed(15, "8x10 Bass Fridge", "Classic 8x10 Bass Fridge", "BASS CABINETS"),
+    listed(16, "4x10+Horn Bass", "Modern 4x10 + Tweeter Bass Cab", "BASS CABINETS"),
 ];
 
 /// The built-in model `model` of the Amp blocks, if there is one.
@@ -168,6 +169,7 @@ pub fn offered_models() -> Vec<OfferedModel> {
         })
         .collect();
     list(FXCAT_FEEDBACK, &feedback.iter().map(String::as_str).collect::<Vec<_>>());
+    list(FXCAT_EXT, &EXT_MODELS);
     for (_, models) in EQ_VOICING_GROUPS {
         out.extend(models.iter().map(|&(model, name)| OfferedModel { category: FXCAT_EQ, model, name: name.to_string() }));
     }
@@ -247,6 +249,7 @@ pub const CATALOG_IDS: &[(u8, u8, &str)] = &[
     (FXCAT_REVERB, 4, "reverb.shimmer"),
     (FXCAT_REVERB, 5, "reverb.studio_plate"),
     (FXCAT_REVERB, 6, "reverb.cloud"),
+    (FXCAT_REVERB, 7, "reverb.shimmer_plate"),
     (FXCAT_ACOUSTIC, 0, "acoustic.dreadnought"),
     (FXCAT_ACOUSTIC, 1, "acoustic.jumbo"),
     (FXCAT_ACOUSTIC, 2, "acoustic.parlor"),
@@ -266,6 +269,7 @@ pub const CATALOG_IDS: &[(u8, u8, &str)] = &[
     (FXCAT_FEEDBACK, 5, "feedback.hold_octave"),
     (FXCAT_FEEDBACK, 6, "feedback.hold_octave_fifth"),
     (FXCAT_FEEDBACK, 7, "feedback.hold_two_octaves"),
+    (FXCAT_EXT, 0, "ext.dyneq"),
     (CAT_AMP, 0, "nam.capture"),
     (CAT_AMP, 1, "amp.twin"),
     (CAT_AMP, 2, "amp.bassman"),
@@ -324,6 +328,7 @@ pub fn category_name(category: u8) -> Option<&'static str> {
         FXCAT_FREEZE => "Audio Freeze",
         FXCAT_DRIVE2 => "Boost / Fuzz",
         FXCAT_FEEDBACK => "Feedbacker",
+        FXCAT_EXT => "Dynamic EQ",
         CAT_AMP => "Amp",
         CAT_CAB => "Cab",
         _ => return None,
@@ -373,6 +378,23 @@ pub fn block_default_category(blk: usize) -> Option<u8> {
     }
 }
 
+/// Firmware default `[p0, p1, p2, p3]` knobs (matching `fw/type_table.h`) for a `type_key(block, model)`
+/// record, resolved directly from `openrig_fx::catalog`.
+pub fn type_default_params(block: usize, key: u8) -> Option<[u8; 4]> {
+    let (cat, model) = if crate::tonex::fx_is_assignable(block) {
+        (key >> 3, key & 7)
+    } else if block == FX_NAM1 || block == FX_NAM2 {
+        (CAT_AMP, key & 0x7F)
+    } else if block == FX_CAB1 || block == FX_CAB2 {
+        (CAT_CAB, key & 0x7F)
+    } else {
+        return None;
+    };
+    let id = CATALOG_IDS.iter().find(|e| (e.0, e.1) == (cat, model))?.2;
+    let spec = openrig_fx::catalog::model(id)?;
+    Some(spec.params.map(|p| p.default & 0x7F))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +416,7 @@ mod tests {
             }
         }
         let clean: Vec<&str> = menu_order(&AMP_MODELS).iter().filter(|m| m.group == "Guitar · Clean & Blues").map(|m| m.short).collect();
-        assert_eq!(clean, ["Dumble ODS", "Bassman '59", "Twin Reverb '65", "Roland JC-120"]);
+        assert_eq!(clean, ["Boutique ODS", "Jazz Clean 120", "US Tweed '59", "US Twin '65"]);
     }
 
     #[test]

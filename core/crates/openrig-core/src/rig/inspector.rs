@@ -49,6 +49,12 @@ pub fn show_inspector_stack(ui: &mut egui::Ui, view: &FlowView, filter: Inspecto
     if let Some(y) = pending_offset {
         area = area.vertical_scroll_offset(y);
     }
+    let keep = if filter == InspectorFilter::ActiveOnly {
+        super::flow::active_only_keep(ui.ctx(), view, "inspector")
+    } else {
+        super::flow::forget_active_only_keep(ui.ctx(), view, "inspector");
+        None
+    };
     let mut cards: Vec<(NodeId, egui::Rect)> = Vec::new();
     let mut origin = 0.0_f32;
     let mut scrolled_to_selected = false;
@@ -60,7 +66,7 @@ pub fn show_inspector_stack(ui: &mut egui::Ui, view: &FlowView, filter: Inspecto
                 InspectorFilter::All => true,
                 InspectorFilter::SelectedOnly => selected,
                 InspectorFilter::ActiveOnly => match node {
-                    NodeId::Block(id) => view.block(id).is_some_and(|b| view.is_active(b)),
+                    NodeId::Block(id) => view.block(id).is_some_and(|b| view.is_active(b, keep)),
                     _ => true,
                 },
             };

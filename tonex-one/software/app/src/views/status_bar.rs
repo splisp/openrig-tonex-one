@@ -19,6 +19,24 @@ pub fn show(
     key_learning: Option<&Target>,
     out: &mut Vec<Intent>,
 ) {
+    // Auto-dismiss transient notices after 5 seconds so the bottom status bar never stays
+    // permanently double-height (still dismissible immediately via the tiny `x` button).
+    let notice_timer_id = egui::Id::new("status_bar_notice_timer");
+    let now = ctx.input(|i| i.time);
+    if let Some(cur) = shell.notice.as_deref() {
+        let (prev_text, shown_at): (String, f64) = ctx
+            .data(|d| d.get_temp(notice_timer_id))
+            .unwrap_or_else(|| (String::new(), now));
+        let started = if prev_text == cur { shown_at } else { now };
+        ctx.data_mut(|d| d.insert_temp(notice_timer_id, (cur.to_string(), started)));
+        let rem = 5.0 - (now - started);
+        if rem <= 0.0 {
+            shell.notice = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(rem.min(1.0)));
+        }
+    }
+
     if layout.compact() && shell.notice.is_none() && learning.is_none() && key_learning.is_none() {
         return;
     }
@@ -30,8 +48,17 @@ pub fn show(
         )
         .show(ctx, |ui| {
             let small = |s: String| RichText::new(s).size(12.0).color(theme::MUTED);
-            if let Some(n) = shell.notice.as_deref() {
-                ui.label(RichText::new(n).size(13.0).color(theme::OK));
+            if let Some(n) = shell.notice.clone() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(n).size(13.0).color(theme::OK));
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Dismiss notice")
+                        .clicked()
+                    {
+                        shell.notice = None;
+                    }
+                });
                 ui.add_space(4.0);
             }
             if let Some(t) = key_learning {
@@ -71,16 +98,35 @@ pub fn show(
                 return;
             }
             ui.horizontal(|ui| {
+                let narrow = layout.size.x < 1100.0;
                 let fw = tonex
                     .fw_version_label()
-                    .map(|ver| format!("ToneX One · fw {ver} · 14-Block DSP · 16 Amps · 16 Cabs"))
-                    .unwrap_or_else(|| "ToneX One not connected (plug in via USB-C)".into());
+                    .map(|ver| {
+                        if narrow {
+                            format!("ToneX One · fw {ver}")
+                        } else {
+                            format!("ToneX One · fw {ver} · 14-Block DSP · 16 Amps · 16 Cabs")
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        if narrow {
+                            "ToneX One offline".into()
+                        } else {
+                            "ToneX One not connected (plug in via USB-C)".into()
+                        }
+                    });
                 ui.label(small(fw));
-                if let Some(st) = &tonex.status {
-                    ui.separator();
-                    ui.label(small(st.clone()));
+                if !narrow {
+                    if let Some(st) = &tonex.status {
+                        ui.separator();
+                        ui.label(small(st.clone()));
+                    }
                 }
-                if layout.touch {
+                if narrow {
+                    // Keep the right footer free of verbose hints on tablets / unfolded foldables
+                    // so left and right bottom-bar labels never overlap.
+                    shell.show_footer_right(ui, ctx, "");
+                } else if layout.touch {
                     shell.show_footer_right(ui, ctx, "Long-press: more options & Map MIDI · Drag a block, or a preset by its grip, to reorder");
                 } else {
                     shell.show_footer_right(

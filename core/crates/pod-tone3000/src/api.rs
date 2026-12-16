@@ -82,6 +82,131 @@ pub struct Page<T> {
     pub total_pages: u32,
 }
 
+/// The order of search results (TONE3000's `sort`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Sort {
+    /// What fits the words best (TONE3000's default for a search).
+    #[default]
+    BestMatch,
+    MostDownloaded,
+    Trending,
+    Newest,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::BestMatch, Sort::MostDownloaded, Sort::Trending, Sort::Newest];
+
+    pub fn param(self) -> &'static str {
+        match self {
+            Sort::BestMatch => "best-match",
+            Sort::MostDownloaded => "downloads-all-time",
+            Sort::Trending => "trending",
+            Sort::Newest => "newest",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::BestMatch => "Best match",
+            Sort::MostDownloaded => "Most downloaded",
+            Sort::Trending => "Trending",
+            Sort::Newest => "Newest",
+        }
+    }
+}
+
+/// What a tone captures (TONE3000's `gear`), for the filter and the tag on a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Gear {
+    /// Amp and cab together: sounds right without a cab IR.
+    FullRig,
+    Amp,
+    Pedal,
+    Outboard,
+    /// IRs: a speaker cabinet.
+    Cab,
+    /// IRs: a room or space.
+    Space,
+}
+
+impl Gear {
+    /// The filter chips for captures and for IRs.
+    pub const NAM: [Gear; 4] = [Gear::FullRig, Gear::Amp, Gear::Pedal, Gear::Outboard];
+    pub const IR: [Gear; 2] = [Gear::Cab, Gear::Space];
+
+    pub fn param(self) -> &'static str {
+        match self {
+            Gear::FullRig => "amp-cab",
+            Gear::Amp => "amp",
+            Gear::Pedal => "pedal",
+            Gear::Outboard => "outboard",
+            Gear::Cab => "cab",
+            Gear::Space => "space",
+        }
+    }
+
+    /// A tone's `gear` value as one of these, if it is one.
+    pub fn from_param(p: &str) -> Option<Gear> {
+        [Gear::FullRig, Gear::Amp, Gear::Pedal, Gear::Outboard, Gear::Cab, Gear::Space].into_iter().find(|g| g.param() == p)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Gear::FullRig => "Full rig",
+            Gear::Amp => "Amp",
+            Gear::Pedal => "Pedal",
+            Gear::Outboard => "Outboard",
+            Gear::Cab => "Cab",
+            Gear::Space => "Space",
+        }
+    }
+}
+
+/// One search request.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Search {
+    pub query: String,
+    pub format: Format,
+    /// NAM A2 captures only (ignored for IRs).
+    pub a2: bool,
+    /// Only these kinds of gear (none: all). Only the ones that fit `format` are sent.
+    pub gears: Vec<Gear>,
+    pub sort: Sort,
+    /// From 1.
+    pub page: u32,
+}
+
+impl Search {
+    /// Results per page: TONE3000's maximum.
+    pub const PAGE_SIZE: u32 = 25;
+
+    /// The request's path and query, under [`API`].
+    pub fn path(&self) -> String {
+        let mut q = format!(
+            "/tones/search?query={}&format={}&page={}&page_size={}&sort={}",
+            crypto::url_encode(self.query.trim()),
+            self.format.param(),
+            self.page.max(1),
+            Self::PAGE_SIZE,
+            // "Best match" needs words: with none, TONE3000's own default (trending).
+            if self.query.trim().is_empty() && self.sort == Sort::BestMatch { Sort::Trending.param() } else { self.sort.param() }
+        );
+        if self.a2 && self.format == Format::Nam {
+            q.push_str("&architecture=2");
+        }
+        let fits: &[Gear] = if self.format == Format::Nam { &Gear::NAM } else { &Gear::IR };
+        let mut gears: Vec<Gear> = self.gears.iter().copied().filter(|g| fits.contains(g)).collect();
+        gears.sort();
+        gears.dedup();
+        if !gears.is_empty() {
+            // Underscore-separated, as TONE3000 documents (comma-separated is deprecated).
+            q.push_str("&gears=");
+            q.push_str(&gears.iter().map(|g| g.param()).collect::<Vec<_>>().join("_"));
+        }
+        q
+    }
+}
+
 /// Where a downloaded file came from, kept next to it (`<file>.tone3000.json`): the credit and
 /// licence travel with the capture.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,11 +357,12 @@ impl Client {
     }
 
     pub fn search(&mut self, query: &str, format: Format, a2: bool, page: u32) -> Result<Page<Tone>, Error> {
-        let mut q = format!("/tones/search?query={}&format={}&page={page}&page_size=25", crypto::url_encode(query), format.param());
-        if a2 && format == Format::Nam {
-            q.push_str("&architecture=2");
-        }
-        self.get_json(&q)
+        self.search_with(&Search { query: query.into(), format, a2, page, ..Search::default() })
+    }
+
+    /// A search with every option ([`Search`]): sort order, gear filter, page.
+    pub fn search_with(&mut self, s: &Search) -> Result<Page<Tone>, Error> {
+        self.get_json(&s.path())
     }
 
     /// The user's favorites or downloads on TONE3000 (`list`: "favorited", "downloaded").
@@ -359,6 +485,18 @@ mod tests {
         store.clear();
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_sends_its_sort_gears_and_page() {
+        let s = Search { query: "plexi crunch".into(), format: Format::Nam, a2: true, gears: vec![Gear::Amp, Gear::FullRig, Gear::Cab], sort: Sort::MostDownloaded, page: 2 };
+        assert_eq!(s.path(), "/tones/search?query=plexi%20crunch&format=nam&page=2&page_size=25&sort=downloads-all-time&architecture=2&gears=amp-cab_amp");
+        // IRs: no architecture, only IR gear.
+        let ir = Search { query: "v30".into(), format: Format::Ir, a2: true, gears: vec![Gear::Amp, Gear::Cab], ..Search::default() };
+        assert_eq!(ir.path(), "/tones/search?query=v30&format=ir&page=1&page_size=25&sort=best-match&gears=cab");
+        assert!(Search::default().path().contains("&sort=trending"), "no words: trending");
+        assert_eq!(Gear::from_param("amp-cab"), Some(Gear::FullRig));
+        assert_eq!(Gear::from_param("experimental"), None);
     }
 
     #[test]

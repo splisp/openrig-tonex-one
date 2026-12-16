@@ -12,8 +12,10 @@ name = "tonex_one_software"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
+# The program is "openrig-tonex-one": with the library above, "tonex-one-software" made both
+# outputs the same file name, which cargo warns about (#71).
 [[bin]]
-name = "tonex-one-software"
+name = "openrig-tonex-one"
 path = "src/main.rs"
 
 [dependencies]
@@ -21,6 +23,8 @@ pod-store.workspace = true
 pod-midi.workspace = true
 pod-device.workspace = true
 pod-tone3000.workspace = true
+openrig-tone3000.workspace = true
+openrig-fx.workspace = true
 openrig-audio.workspace = true
 # `files`: non-blocking file dialogs (rfd on desktop, the system picker on Android).
 openrig-core = { workspace = true, features = ["files"] }

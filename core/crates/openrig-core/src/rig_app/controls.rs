@@ -27,15 +27,6 @@ use crate::theme;
 
 const KEYMAP_CTX_KEY: &str = "openrig_unified_keymap";
 const MANUAL_PROFILE: &str = "__manual__";
-const CONTROLLER_SELECTION_FILE: &str = "controller_selection.json";
-
-/// Persisted list of user-ignored MIDI input port names (remembered across restarts).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct ControllerSelectionFile {
-    /// Exact OS MIDI input port names the user chose to ignore.
-    #[serde(default)]
-    ignored_ports: Vec<String>,
-}
 
 /// Any controllable function in Unified OpenRig that can be bound to a keyboard key or MIDI control.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1170,24 +1161,11 @@ fn build_port_filter(exclude_ports: &[String], ignored_ports: &[String]) -> Port
 }
 
 fn load_ignored_controllers(dir: &Path) -> Vec<String> {
-    let path = dir.join(CONTROLLER_SELECTION_FILE);
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<ControllerSelectionFile>(&text)
-        .map(|p| p.ignored_ports)
-        .unwrap_or_default()
+    crate::midi_ports::load_ignored_ports(dir)
 }
 
 fn save_ignored_controllers(dir: &Path, ignored_ports: &[String]) {
-    let _ = std::fs::create_dir_all(dir);
-    let path = dir.join(CONTROLLER_SELECTION_FILE);
-    let data = ControllerSelectionFile {
-        ignored_ports: ignored_ports.to_vec(),
-    };
-    if let Ok(json) = serde_json::to_string_pretty(&data) {
-        let _ = store::write_atomic(&path, json.as_bytes());
-    }
+    crate::midi_ports::save_ignored_ports(dir, ignored_ports);
 }
 
 fn load_midi_map(dir: &Path, profile: &str) -> Option<MidiMap<UnifiedTarget>> {

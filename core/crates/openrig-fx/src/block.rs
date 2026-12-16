@@ -31,7 +31,25 @@ pub struct ToneCfg {
     pub rev_hi_cc: u8,
     /// `TONE_FLAG_*`.
     pub flags: u8,
+    /// 0 = Off, 1..127 -> 0..100% Delay wet ducking (v1.3.67).
+    #[serde(default)]
+    pub dly_duck_cc: u8,
+    /// Audio Freeze Motion: 0 = default (25 %), 1..127 -> 0..100 % (v1.3.68).
+    #[serde(default)]
+    pub frz_motion_cc: u8,
+    /// Reverb extras (v1.3.71): bits 0..1 the Shimmer Plate's interval ([`SHIMMER_INTERVALS`]),
+    /// bits 2..3 reserved. 0 = +1 octave.
+    #[serde(default)]
+    pub rev_ext: u8,
 }
+
+/// The Shimmer Plate's intervals, in `rev_ext` bit order: name and what it does.
+pub const SHIMMER_INTERVALS: [(&str, &str); 4] = [
+    ("+1 Oct", "Each pass round the tank adds a copy an octave up: the classic shimmer"),
+    ("+5th", "Each pass adds a copy a fifth up: an open, organ-like bloom"),
+    ("+1 Oct & +5th", "One half of the tank climbs in octaves, the other in fifths: a big, choral pad"),
+    ("-1 Oct", "Each pass adds a copy an octave down: a dark swell under the note"),
+];
 
 pub const TONE_FLAG_KILL_DRY: u8 = 0x01;
 pub const TONE_FLAG_GATE_SC: u8 = 0x02;
@@ -40,7 +58,7 @@ pub const TONE_EQ_HI_SLOPE_SH: u8 = 4;
 
 impl Default for ToneCfg {
     fn default() -> Self {
-        Self { dly_lo_cc: 0, dly_hi_cc: 127, rev_lo_cc: 0, rev_hi_cc: 127, flags: 0 }
+        Self { dly_lo_cc: 0, dly_hi_cc: 127, rev_lo_cc: 0, rev_hi_cc: 127, flags: 0, dly_duck_cc: 0, frz_motion_cc: 0, rev_ext: 0 }
     }
 }
 
@@ -53,7 +71,17 @@ impl ToneCfg {
             rev_lo_cc: self.rev_lo_cc & 0x7F,
             rev_hi_cc: self.rev_hi_cc & 0x7F,
             flags: self.flags & 0x7F,
+            dly_duck_cc: self.dly_duck_cc & 0x7F,
+            frz_motion_cc: self.frz_motion_cc & 0x7F,
+            rev_ext: self.rev_ext & 0x0F,
         }
+    }
+    /// The Shimmer Plate's interval, an index into [`SHIMMER_INTERVALS`].
+    pub fn shimmer_interval(&self) -> u8 {
+        self.rev_ext & 3
+    }
+    pub fn set_shimmer_interval(&mut self, i: u8) {
+        self.rev_ext = (self.rev_ext & !3) | (i & 3);
     }
     pub fn kill_dry(&self) -> bool {
         self.flags & TONE_FLAG_KILL_DRY != 0
@@ -213,20 +241,23 @@ pub enum Family {
     Drive2 = 13,
     /// Feedbacker (`FXCAT_FEEDBACK`, fw v1.3.46).
     Feedback = 14,
+    /// Extended FX (`FXCAT_EXT`, fw v1.3.61: sub 0 = Dynamic EQ).
+    Ext = 15,
     Amp = 32,
     Cab = 33,
     Nam = 34,
 }
 
 impl Family {
-    /// Every family in menu order (Boost / Fuzz and Feedbacker next to Drive, not in code order).
-    pub const ALL: [Family; 17] = [
+    /// Every family in menu order (Boost / Fuzz and Feedbacker next to Drive, Dynamic EQ next to EQ).
+    pub const ALL: [Family; 18] = [
         Family::Gate,
         Family::Comp,
         Family::Drive,
         Family::Drive2,
         Family::Feedback,
         Family::Eq,
+        Family::Ext,
         Family::Filter,
         Family::Mod,
         Family::Mod2,
@@ -249,6 +280,7 @@ impl Family {
             Family::Drive2 => "drive2",
             Family::Feedback => "feedback",
             Family::Eq => "eq",
+            Family::Ext => "ext",
             Family::Filter => "filter",
             Family::Mod => "mod",
             Family::Mod2 => "mod2",

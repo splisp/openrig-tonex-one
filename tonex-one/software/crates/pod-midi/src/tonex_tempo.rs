@@ -16,6 +16,10 @@ use crate::tonex::{fx_effective_block, fx_sub_model, FX_DELAY, FX_MOD, FX_MOD2, 
 /// First firmware that keeps the tempo and counts taps itself.
 pub const TEMPO_FW: (u8, u8, u8) = (1, 3, 52);
 
+/// First firmware that knows the 1/16 division (#36). Between [`TEMPO_FW`] and this one the pedal
+/// reads it as Free; before [`TEMPO_FW`] the app works the Time / Rate out itself, so 1/16 works.
+pub const SIXTEENTH_FW: (u8, u8, u8) = (1, 3, 69);
+
 /// The pedal's MIDI map action for a tap (`fw/midi_map.h` `MM_ACT_TAP_TEMPO`).
 pub const PEDAL_ACT_TAP_TEMPO: u8 = 24;
 
@@ -35,16 +39,30 @@ pub enum TempoSubdiv {
     Eighth,
     Triplet8th,
     Half,
+    /// Firmware v1.3.69+ ([`SIXTEENTH_FW`], #36).
+    Sixteenth,
 }
 
 impl TempoSubdiv {
-    /// In the order the menus list them.
-    pub const ALL: [TempoSubdiv; 6] = [
+    /// In wire order (the firmware's numbers).
+    pub const ALL: [TempoSubdiv; 7] = [
         TempoSubdiv::Free,
         TempoSubdiv::Quarter,
         TempoSubdiv::Dotted8th,
         TempoSubdiv::Eighth,
         TempoSubdiv::Triplet8th,
+        TempoSubdiv::Half,
+        TempoSubdiv::Sixteenth,
+    ];
+
+    /// In the order the menus list them: the common ones first, 1/16 after the eighths.
+    pub const MENU: [TempoSubdiv; 7] = [
+        TempoSubdiv::Free,
+        TempoSubdiv::Quarter,
+        TempoSubdiv::Dotted8th,
+        TempoSubdiv::Eighth,
+        TempoSubdiv::Triplet8th,
+        TempoSubdiv::Sixteenth,
         TempoSubdiv::Half,
     ];
 
@@ -56,6 +74,7 @@ impl TempoSubdiv {
             TempoSubdiv::Eighth => "1/8",
             TempoSubdiv::Triplet8th => "1/8t",
             TempoSubdiv::Half => "1/2",
+            TempoSubdiv::Sixteenth => "1/16",
         }
     }
 
@@ -77,6 +96,7 @@ impl TempoSubdiv {
             TempoSubdiv::Eighth => q * 0.5,
             TempoSubdiv::Triplet8th => q / 3.0,
             TempoSubdiv::Half => q * 2.0,
+            TempoSubdiv::Sixteenth => q * 0.25,
         }
     }
 
@@ -193,14 +213,14 @@ pub struct TapCounter {
 impl TapCounter {
     /// A tap at `now_ms` (any ms clock). The new BPM, or None while there's no tempo yet.
     pub fn tap(&mut self, now_ms: u64) -> Option<f32> {
-        if self.t.last().is_some_and(|l| now_ms.saturating_sub(*l) > 2000) {
+        if self.t.last().is_some_and(|&l| now_ms < l || now_ms - l > 2000) {
             self.t.clear();
         }
         if self.t.len() == 5 {
             self.t.remove(0);
         }
         self.t.push(now_ms);
-        let gaps: Vec<u64> = self.t.windows(2).map(|w| w[1] - w[0]).filter(|&d| d > 150 && d < 2000).collect();
+        let gaps: Vec<u64> = self.t.windows(2).map(|w| w[1].saturating_sub(w[0])).filter(|&d| d > 150 && d < 2000).collect();
         if gaps.is_empty() {
             return None;
         }
@@ -359,6 +379,13 @@ mod tests {
         assert!((TempoSubdiv::Triplet8th.delay_ms(120.0) - 166.667).abs() < 0.01);
         assert!((TempoSubdiv::Dotted8th.lfo_hz(120.0) - 8.0 / 3.0).abs() < 0.001);
         assert!((TempoSubdiv::Eighth.lfo_hz(120.0) - 4.0).abs() < 0.001);
+        // #36, as fw/tempo.h TEMPO_SIXTEENTH: 125 ms and 8 Hz at 120 BPM.
+        assert!((TempoSubdiv::Sixteenth.delay_ms(120.0) - 125.0).abs() < 0.001);
+        assert!((TempoSubdiv::Sixteenth.lfo_hz(120.0) - 8.0).abs() < 0.001);
+        assert_eq!(TempoSubdiv::Sixteenth.wire(), 6, "fw/tempo.h TEMPO_SIXTEENTH");
+        let mut menu = TempoSubdiv::MENU.to_vec();
+        menu.sort_by_key(|d| d.wire());
+        assert_eq!(menu, TempoSubdiv::ALL, "the menu lists every division once");
         assert_eq!(TempoSubdiv::Quarter.delay_ms(10.0), 1500.0, "clamped to 40 BPM");
     }
 

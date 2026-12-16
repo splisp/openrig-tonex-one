@@ -192,8 +192,10 @@ pub fn bottom_sheet(ctx: &egui::Context, id: &str, open: &mut bool, add_contents
 pub fn sheet_window<'a>(layout: Layout, ctx: &egui::Context, window: egui::Window<'a>) -> egui::Window<'a> {
     let screen = ctx.screen_rect();
     if layout.compact() {
-        // The window frame adds its margins and stroke around this.
-        let w = (screen.width() - 18.0).max(200.0);
+        // The window frame adds its margins and stroke around this: leave room for them, or the
+        // window is wider than the screen and egui pushes it off the left edge.
+        let margin = ctx.style().spacing.window_margin.sum().x;
+        let w = (screen.width() - margin - 8.0).max(200.0);
         window
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -2.0))
             .collapsible(false)
@@ -209,6 +211,80 @@ pub fn sheet_window<'a>(layout: Layout, ctx: &egui::Context, window: egui::Windo
     } else {
         window
     }
+}
+
+/// A modal panel over a dimmed backdrop: a centred window on desktops and tablets (Esc, a click
+/// on the backdrop or its ✕ close it), a full-width sheet along the bottom on a phone with a
+/// finger-sized Close. `subtitle` is one muted line under the title. Shared by the Bluetooth and
+/// Controllers panels. Unlike [`bottom_sheet`] it never forces itself to the top, so the combo
+/// boxes and popups opened inside it show above it.
+pub fn modal_panel(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    subtitle: &str,
+    width: f32,
+    open: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    if !*open {
+        return;
+    }
+    let layout = crate::layout::get(ctx);
+    let touch = layout.touch;
+    let id = egui::Id::new(("openrig_modal_panel", id));
+    let mut win_open = true;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let screen = ctx.screen_rect();
+    egui::Area::new(id.with("backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 120));
+            if resp.clicked() {
+                close = true;
+            }
+        });
+    let width = dialog_width(ctx, width);
+    let mut win = egui::Window::new(title)
+        .id(id.with("window"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .collapsible(false)
+        .resizable(false)
+        .min_width(width)
+        .default_width(width);
+    win = if touch { win.title_bar(false) } else { win.open(&mut win_open) };
+    // Its own scroll area below (as tall as the content); the sheet's would cap it short.
+    sheet_window(layout, ctx, win).vscroll(false).auto_sized().show(ctx, |ui| {
+        ui.set_min_width(width.min(ui.available_width()));
+        if !layout.compact() {
+            // Auto-sized: `width` wide, or it would grow to the screen (a phone's sheet is full width).
+            ui.set_max_width(width);
+        }
+        if touch {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).strong().size(16.0).color(theme::TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Close").min_size(vec2(88.0, 40.0))).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if !subtitle.is_empty() {
+            ui.label(RichText::new(subtitle).size(12.0).color(theme::MUTED));
+            ui.add_space(6.0);
+        }
+        // As tall as its content, scrolling past most of the screen.
+        egui::ScrollArea::vertical()
+            .max_height(screen.height() * 0.8)
+            .auto_shrink([false, true])
+            .show(ui, add_contents);
+    });
+    *open = win_open && !close;
 }
 
 /// `w`, or less on a window narrower than it (24 points free on each side): for a dialog that sets

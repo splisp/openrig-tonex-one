@@ -221,68 +221,16 @@ pub fn bluetooth_button(ui: &mut egui::Ui, bt: Option<&Bluetooth>, open: bool) -
 /// phones, with finger-sized 40 pt Close button on touch and Escape/backdrop dismissal).
 /// Returns `true` when open and `bt` is `None` so the caller can lazily start Bluetooth.
 pub fn show_bluetooth_modal(ctx: &egui::Context, open: &mut bool, bt: Option<&Bluetooth>) -> bool {
-    if !*open {
-        return false;
-    }
-    let layout = crate::layout::get(ctx);
-    let touch = layout.touch;
-    let mut win_open = *open;
-    let mut close_clicked = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut need_start = false;
-
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new("bluetooth_modal_backdrop"))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(0, 0, 0, 120),
-            );
-            if resp.clicked() {
-                close_clicked = true;
-            }
-        });
-
-    let mut win = egui::Window::new("Bluetooth")
-        .id(egui::Id::new("openrig_bluetooth_modal"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .collapsible(false)
-        .resizable(false)
-        .min_width(PANEL_WIDTH)
-        .default_width(PANEL_WIDTH + 24.0);
-    if touch {
-        win = win.title_bar(false);
-    } else {
-        win = win.open(&mut win_open);
-    }
-    crate::adaptive::sheet_window(layout, ctx, win).show(ctx, |ui| {
-        ui.set_min_width(PANEL_WIDTH);
-        if touch {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Bluetooth").strong().size(16.0).color(theme::TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Close").min_size(vec2(88.0, 40.0))).clicked() {
-                        close_clicked = true;
-                    }
-                });
-            });
-            ui.add_space(4.0);
-        }
-        ui.label(
-            RichText::new("Connect Bluetooth LE MIDI controllers or pedals.")
-                .size(12.0)
-                .color(theme::MUTED),
-        );
-        ui.add_space(6.0);
-        if bluetooth_panel_body(ui, bt) {
-            need_start = true;
-        }
-    });
-    *open = win_open && !close_clicked;
+    crate::adaptive::modal_panel(
+        ctx,
+        "bluetooth",
+        "Bluetooth",
+        "Connect Bluetooth LE MIDI controllers or pedals.",
+        PANEL_WIDTH + 24.0,
+        open,
+        |ui| need_start = bluetooth_panel_body(ui, bt),
+    );
     need_start
 }
 

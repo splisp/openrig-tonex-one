@@ -114,10 +114,116 @@ fn record_matches(snap: &SavedSnapshot, block: usize, payload: &[u8]) -> bool {
     got.len() == want.len() && got.iter().enumerate().all(|(i, &g)| norm(i, g) == norm(i, want[i]))
 }
 
-/// Types (block, key) whose settings in `cur` differ from the saved preset `base`, so each can be
-/// marked: the type each block plays when its own settings changed (`live_changed`), a type it
-/// plays now that the saved preset doesn't, a type it left whose remembered settings are no longer
-/// what was saved, and any other type whose memory changed.
+/// Does `payload` (stored in `type_mem` for `(block, key)`) represent untouched firmware defaults
+/// created when the user auditioned `key` and switched away without editing any parameter?
+fn record_matches_defaults(snap: &SavedSnapshot, block: usize, key: u8, payload: &[u8]) -> bool {
+    let Some((&mask, rest)) = payload.split_first() else { return false };
+    if rest.len() < 5 {
+        return false;
+    }
+    let Some(def_p) = pod_midi::tonex_models::type_default_params(block, key) else {
+        return false;
+    };
+    // Knobs must match the type's firmware defaults and tempo division must be Free (0).
+    if rest[0..4] != def_p || rest[4] != 0 {
+        return false;
+    }
+    let mut off = 5usize;
+    if mask & SEC_WET != 0 {
+        if rest.len() < off + 2 {
+            return false;
+        }
+        let is_delay = fx_is_assignable(block) && (key >> 3) == pod_midi::tonex::FXCAT_DELAY;
+        let base_wet = if is_delay {
+            [snap.fx_tone.dly_lo_cc & 0x7F, snap.fx_tone.dly_hi_cc & 0x7F]
+        } else {
+            [snap.fx_tone.rev_lo_cc & 0x7F, snap.fx_tone.rev_hi_cc & 0x7F]
+        };
+        let got = [rest[off] & 0x7F, rest[off + 1] & 0x7F];
+        if got != [0, 127] && got != base_wet {
+            return false;
+        }
+        off += 2;
+    }
+    if mask & SEC_KILL != 0 {
+        if rest.len() < off + 1 {
+            return false;
+        }
+        let got = rest[off] & 0x7F;
+        if got != 0 && got != u8::from(snap.fx_tone.dly_kill_dry()) {
+            return false;
+        }
+        off += 1;
+    }
+    if mask & SEC_GATE_SC != 0 {
+        if rest.len() < off + 1 {
+            return false;
+        }
+        let got = rest[off] & 0x7F;
+        if got != 0 && got != u8::from(snap.fx_tone.gate_sidechain()) {
+            return false;
+        }
+        off += 1;
+    }
+    if mask & SEC_EQ_CUTS != 0 {
+        if rest.len() < off + 3 {
+            return false;
+        }
+        let got = [rest[off] & 0x7F, rest[off + 1] & 0x7F, rest[off + 2] & 0x7F];
+        let base_cuts = [snap.eq_ext.low_cut_cc & 0x7F, snap.eq_ext.high_cut_cc & 0x7F, (snap.fx_tone.flags >> 2) & 0x0F];
+        if got != [0, 127, 0] && got != base_cuts {
+            return false;
+        }
+        off += 3;
+    }
+    if mask & SEC_EQ_BAND != 0 {
+        if rest.len() < off + 32 {
+            return false;
+        }
+        let got = &rest[off..off + 32];
+        let base_eq = snap.eq_ext.to_bytes();
+        // Either matches base EQ or has flat 0 dB (64) gains and level.
+        let flat = (0..10).all(|i| (got[i * 3 + 1] & 0x7F) == 64) && (got[30] & 0x7F) == 64;
+        let same_as_base = got.iter().enumerate().all(|(i, &g)| {
+            let mask_b = if i == 31 { 0x3F } else { 0x7F };
+            (g & mask_b) == (base_eq[i] & mask_b)
+        });
+        if !flat && !same_as_base {
+            return false;
+        }
+        off += 32;
+    }
+    if mask & SEC_CAB_MIC != 0 {
+        if rest.len() < off + 12 {
+            return false;
+        }
+        let def_m = default_cab_mics()[usize::from(block == FX_CAB2)];
+        let def_b = [
+            def_m.mic1_type, def_m.mic1_pos, def_m.mic1_angle, def_m.mic1_dist, def_m.mic2_type, def_m.mic2_pos,
+            def_m.mic2_angle, def_m.mic2_dist, def_m.mic_blend, def_m.mic2_phase, def_m.room_mix, def_m.flags,
+        ];
+        let got = &rest[off..off + 12];
+        if !got.iter().zip(def_b.iter()).all(|(&g, &d)| (g & 0x7F) == (d & 0x7F)) {
+            return false;
+        }
+        off += 12;
+    }
+    off == rest.len()
+}
+
+/// Is a record `(block, key, payload)` that exists only on one side an untouched baseline/audition
+/// copy relative to `other`?
+fn record_is_untouched(other: &SavedSnapshot, block: usize, key: u8, payload: &[u8]) -> bool {
+    if key == pod_midi::tonex::type_key(block, other.fx[block].model) {
+        record_matches(other, block, payload)
+    } else {
+        record_matches_defaults(other, block, key, payload)
+    }
+}
+
+/// Types (block, key) whose *own settings* in `cur` differ from the saved preset `base`, so each
+/// chip only shows a red `*` when settings inside that type were actually edited (merely clicking
+/// through Mode/Type options to audition them without changing knobs leaves them clean).
 pub(super) fn unsaved_types(base: &SavedSnapshot, cur: &SavedSnapshot, live_changed: impl Fn(usize) -> bool) -> Vec<(u8, u8)> {
     let mut out = Vec::new();
     for b in 0..FX_NUM_BLOCKS {
@@ -135,9 +241,17 @@ pub(super) fn unsaved_types(base: &SavedSnapshot, cur: &SavedSnapshot, live_chan
         for k in keys {
             let changed = match (k == base_key, k == cur_key) {
                 (true, true) => live_changed(b),
-                (false, true) => true,
+                (false, true) => match rec(base, k) {
+                    Some(saved_p) => !record_matches(cur, b, &saved_p),
+                    None => live_changed(b),
+                },
                 (true, false) => rec(cur, k).is_some_and(|p| !record_matches(base, b, &p)),
-                (false, false) => rec(base, k) != rec(cur, k),
+                (false, false) => match (rec(base, k), rec(cur, k)) {
+                    (Some(bp), Some(cp)) => bp != cp,
+                    (Some(_), None) => true,
+                    (None, Some(cp)) => !record_is_untouched(base, b, k, &cp),
+                    (None, None) => false,
+                },
             };
             if changed {
                 out.push((b as u8, k));
@@ -145,6 +259,37 @@ pub(super) fn unsaved_types(base: &SavedSnapshot, cur: &SavedSnapshot, live_chan
         }
     }
     out
+}
+
+/// Are `a`'s and `b`'s per-type memories effectively equal? Ignores untouched audition records
+/// created in `b` when a user clicks through types without changing any parameter and returns.
+pub(super) fn effective_equal(a: &SavedSnapshot, b: &SavedSnapshot) -> bool {
+    if a.type_mem == b.type_mem {
+        return true;
+    }
+    fn rec<'a>(s: &'a SavedSnapshot, blk: usize, k: u8) -> Option<&'a [u8]> {
+        s.type_mem.iter().find(|r| r.block as usize == blk && r.key == k).map(|r| r.payload.as_slice())
+    }
+    for blk in 0..FX_NUM_BLOCKS {
+        let mut keys: Vec<u8> = a
+            .type_mem
+            .iter()
+            .chain(&b.type_mem)
+            .filter(|r| r.block as usize == blk)
+            .map(|r| r.key)
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for k in keys {
+            match (rec(a, blk, k), rec(b, blk, k)) {
+                (Some(ap), Some(bp)) if ap == bp => {}
+                (None, Some(bp)) if record_is_untouched(a, blk, k, bp) => {}
+                (Some(ap), None) if record_is_untouched(b, blk, k, ap) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// `mem` without `block`'s records.
@@ -289,6 +434,7 @@ impl TonexManager {
         }
         if let Some(b) = self.baseline.as_mut().filter(|b| b.slot == slot) {
             b.type_mem = mem.clone();
+            self.stash_active_if_dirty(); // the draft, measured against the true saved copy
         }
         let bit = 1u16 << idx;
         if self.types.take_into_preset & bit != 0 {
@@ -520,17 +666,53 @@ mod tests {
         let plate_key = pod_midi::tonex::type_key(FX_REVERB, plate);
         let (lo, hi) = (base.fx_tone.rev_lo_cc, base.fx_tone.rev_hi_cc);
 
-        // Hall as saved, then Plate: only Plate (the type change itself) is unsaved.
+        // Hall as saved, then Plate with no knob edits: neither type's own settings changed.
         let mut cur = base.clone();
         cur.fx[FX_REVERB].model = plate;
         cur.type_mem = vec![reverb_record(&base, lo, hi)];
-        assert_eq!(unsaved_types(&base, &cur, |_| false), vec![(FX_REVERB as u8, plate_key)]);
+        assert!(unsaved_types(&base, &cur, |_| false).is_empty());
 
-        // Hall's Low Cut turned before leaving it: Hall is marked too, though Plate plays.
+        // Tweaking Plate's knobs marks Plate.
+        assert_eq!(unsaved_types(&base, &cur, |b| b == FX_REVERB), vec![(FX_REVERB as u8, plate_key)]);
+
+        // Hall's Low Cut turned before leaving it, Plate left untouched: only Hall is marked.
         cur.type_mem = vec![reverb_record(&base, 40, hi)];
-        let mut marked = unsaved_types(&base, &cur, |_| false);
+        assert_eq!(unsaved_types(&base, &cur, |_| false), vec![(FX_REVERB as u8, hall_key)]);
+
+        // Both Hall and Plate edited: both are marked.
+        let mut marked = unsaved_types(&base, &cur, |b| b == FX_REVERB);
         marked.sort_unstable();
         assert_eq!(marked, vec![(FX_REVERB as u8, hall_key), (FX_REVERB as u8, plate_key)]);
+
+        // Clicking Hall -> Plate -> Hall without changing knobs leaves effective_equal true,
+        // even with the real pedal's Plate default record left in type_mem (Counterexample #1).
+        let plate_def_p = pod_midi::tonex_models::type_default_params(FX_REVERB, plate_key).unwrap();
+        let mut plate_snap = base.clone();
+        plate_snap.fx[FX_REVERB].model = plate;
+        plate_snap.fx[FX_REVERB].p = plate_def_p;
+        plate_snap.fx_tone.rev_lo_cc = 0;
+        plate_snap.fx_tone.rev_hi_cc = 127;
+        let plate_default_rec = capture_record(&plate_snap, FX_REVERB, SEC_WET);
+
+        let mut back_clean = base.clone();
+        back_clean.type_mem = vec![plate_default_rec.clone()];
+        assert!(effective_equal(&base, &back_clean), "Hall -> Plate -> Hall with untouched Plate default must stay clean");
+        assert!(unsaved_types(&base, &back_clean, |_| false).is_empty());
+
+        // Clicking Hall -> Plate -> Spring without edits leaves Plate unmarked too.
+        let spring = fx_encode_model(FX_REVERB, FX_REVERB, 2);
+        let mut spring_clean = base.clone();
+        spring_clean.fx[FX_REVERB].model = spring;
+        spring_clean.type_mem = vec![reverb_record(&base, lo, hi), plate_default_rec];
+        assert!(unsaved_types(&base, &spring_clean, |_| false).is_empty(), "untouched Plate audition must not show red *");
+
+        // Editing Plate's knob before returning to Hall MUST stay dirty and mark Plate!
+        plate_snap.fx[FX_REVERB].p[0] = plate_def_p[0].wrapping_add(10) & 0x7F;
+        let plate_edited_rec = capture_record(&plate_snap, FX_REVERB, SEC_WET);
+        let mut back_edited = base.clone();
+        back_edited.type_mem = vec![plate_edited_rec];
+        assert!(!effective_equal(&base, &back_edited), "edited Plate record in type_mem must remain dirty");
+        assert_eq!(unsaved_types(&base, &back_edited, |_| false), vec![(FX_REVERB as u8, plate_key)]);
 
         // Back on Hall with only its cut changed: Hall, from the block's own changes.
         let mut back = base.clone();

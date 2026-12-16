@@ -501,6 +501,9 @@ impl<'a> Card<'a> {
             }
         }
 
+        if self.has(UiExtra::ShimmerInterval) {
+            extras::shimmer_interval(self, ui);
+        }
         if self.has(UiExtra::FourTap) {
             mtap::editor(self, ui);
         }

@@ -26,6 +26,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
+/// Case-insensitive ASCII substring check on a Windows UTF-16 device path so we skip
+/// opening unrelated keyboards/mice/audio HID endpoints before `CreateFileW`.
+fn utf16_contains_ascii_ci(haystack: &[u16], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| {
+        w.iter()
+            .zip(needle.iter())
+            .all(|(&c, &b)| c <= 0x7F && (c as u8).eq_ignore_ascii_case(&b))
+    })
+}
+
 fn find_sdp_device_path() -> Option<Vec<u16>> {
     unsafe {
         let mut hid_guid: GUID = std::mem::zeroed();
@@ -84,8 +97,14 @@ fn find_sdp_device_path() -> Option<Vec<u16>> {
             while *path_ptr.add(path_len) != 0 {
                 path_len += 1;
             }
-            let path: Vec<u16> =
-                std::slice::from_raw_parts(path_ptr, path_len + 1).to_vec();
+            let path_slice = std::slice::from_raw_parts(path_ptr, path_len + 1);
+            // Fast path filter before CreateFileW: NXP i.MX RT SDP is VID 1FC9, PID 0135.
+            if !utf16_contains_ascii_ci(path_slice, b"vid_1fc9")
+                || !utf16_contains_ascii_ci(path_slice, b"pid_0135")
+            {
+                continue;
+            }
+            let path: Vec<u16> = path_slice.to_vec();
 
             // Query attributes with desired_access = 0 so we never contend with other openers
             let h = CreateFileW(
@@ -122,6 +141,7 @@ pub struct HidSdp {
     ev_write: HANDLE,
     in_len: usize,
     out_len: usize,
+    out_buf: Vec<u8>,
 }
 
 impl Drop for HidSdp {
@@ -177,12 +197,14 @@ impl HidSdp {
                 bail!("CreateEventW failed");
             }
 
+            let out_len = (caps.OutputReportByteLength as usize).max(1025);
             Ok(Self {
                 handle,
                 ev_read,
                 ev_write,
                 in_len: (caps.InputReportByteLength as usize).max(65),
-                out_len: (caps.OutputReportByteLength as usize).max(1025),
+                out_len,
+                out_buf: vec![0u8; out_len],
             })
         }
     }
@@ -191,9 +213,12 @@ impl HidSdp {
 
 impl HidReports for HidSdp {
     fn write_report(&mut self, payload: &[u8]) -> Result<()> {
-        let mut buf = vec![0u8; self.out_len];
-        let n = payload.len().min(buf.len());
-        buf[..n].copy_from_slice(&payload[..n]);
+        if self.out_buf.len() != self.out_len {
+            self.out_buf.resize(self.out_len, 0);
+        }
+        let n = payload.len().min(self.out_buf.len());
+        self.out_buf[..n].copy_from_slice(&payload[..n]);
+        self.out_buf[n..].fill(0);
 
         unsafe {
             let mut ov: OVERLAPPED = std::mem::zeroed();
@@ -201,8 +226,8 @@ impl HidReports for HidSdp {
             let mut written: u32 = 0;
             let ok = WriteFile(
                 self.handle,
-                buf.as_ptr(),
-                buf.len() as u32,
+                self.out_buf.as_ptr(),
+                self.out_buf.len() as u32,
                 &mut written,
                 &mut ov,
             );

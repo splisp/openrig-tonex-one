@@ -36,6 +36,11 @@ typedef struct {
 #define QSPI_MODE_1BIT_STD_DQS 3u /* 1-1-1 Std Read 0x03/0x13 (0 dummy), DQS loopback, PODF=/8, SD_B1_10/11 HIGH */
 #define QSPI_MODE_COUNT        4u
 
+/* Reserves the two 4 KB QSPI scratch/verify sector buffers in external SDRAM (must be called
+ * after sdram_init() and before looper_init() claims the remaining SDRAM pool). Keeps 8 KB of
+ * DTCM free for the Cortex-M7 stack. */
+COLD_CALL void qspi_ro_alloc_buffers(void);
+
 /* Initializes FlexSPI1 using NXP Boot ROM API. Automatically selects QSPI_MODE_1BIT_FAST if a
  * Winbond/GigaDevice flash reports SR2.QE == 0. Returns 1 on success, 0 on failure. */
 COLD_CALL int qspi_ro_init(qspi_ro_info_t *out_info);
@@ -102,5 +107,11 @@ COLD_CALL int qspi_ro_sha256_all_stable(uint8_t out_digest[32], void (*keepalive
 COLD_CALL uint32_t qspi_crc32(const uint8_t *data, uint32_t len);
 /* Running CRC32: start with 0xFFFFFFFF, feed pieces, finish with ~state (= qspi_crc32 of the whole). */
 COLD_CALL uint32_t qspi_crc32_update(uint32_t state, const uint8_t *data, uint32_t len);
+
+/* qspi_ro_read with the AHB READADDROPT bit set (alt = 1) or clear: two reads of the same bytes
+ * that take different paths through the controller (the Step 2 backup's double read). */
+COLD_CALL int qspi_ro_read_alt(uint32_t offset, uint8_t *dst, uint32_t len, uint8_t alt);
+/* Busy-waits `us` microseconds (600 MHz core). */
+COLD_CALL void qspi_ro_pause_us(uint32_t us);
 
 #endif

@@ -190,6 +190,10 @@ impl Reverb {
         match mode {
             5 => return self.process_plate(l, r, b, input_en, tl, PlateMode::Plate),
             6 => return self.process_plate(l, r, b, input_en, tl, PlateMode::Cloud),
+            7 => {
+                let iv = tone.shimmer_interval();
+                return self.process_plate_shimmer(l, r, b, input_en, tl, iv);
+            }
             _ => {}
         }
         if self.pl.mode() != PlateMode::None {
@@ -346,6 +350,18 @@ impl Reverb {
     /// Reverb models 5 Studio Plate and 6 Cloud (`rev_plate_block`): the figure-of-eight tank,
     /// then mix, width and what every type does ([`Reverb::finish`]).
     fn process_plate(&mut self, l: &mut Buf, r: &mut Buf, b: &FxBlock, input_en: bool, tl: f32, mode: PlateMode) {
+        self.plate_inner(l, r, b, input_en, tl, mode, 0);
+    }
+
+    /// Reverb model 7 Shimmer Plate: p3 is the shifted share (width stays full), `interval`
+    /// the preset's ([`crate::block::ToneCfg::shimmer_interval`]).
+    fn process_plate_shimmer(&mut self, l: &mut Buf, r: &mut Buf, b: &FxBlock, input_en: bool, tl: f32, interval: u8) {
+        self.plate_inner(l, r, b, input_en, tl, PlateMode::Shimmer, interval);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plate_inner(&mut self, l: &mut Buf, r: &mut Buf, b: &FxBlock, input_en: bool, tl: f32, mode: PlateMode, interval: u8) {
+        let shimmer = mode == PlateMode::Shimmer;
         let mut input = [0.0f32; 48];
         let mut in_pk = 0.0f32;
         for i in 0..48 {
@@ -354,10 +370,11 @@ impl Reverb {
             in_pk = in_pk.max(f_abs(x));
         }
         let (mut wl, mut wr) = ([0.0f32; 48], [0.0f32; 48]);
-        self.pl.block(mode, &input, &mut wl, &mut wr, b.p[0] as f32 * (1.0 / 127.0), b.p[1] as f32 * (1.0 / 127.0));
+        let amt = if shimmer { b.p[3] as f32 * (1.0 / 127.0) } else { 0.0 };
+        self.pl.block(mode, &input, &mut wl, &mut wr, b.p[0] as f32 * (1.0 / 127.0), b.p[1] as f32 * (1.0 / 127.0), amt, interval);
 
         let mix_tgt = b.p[2] as f32 * (0.78 / 127.0);
-        let width = 0.5 + b.p[3] as f32 * (0.5 / 127.0);
+        let width = if shimmer { 1.0 } else { 0.5 + b.p[3] as f32 * (0.5 / 127.0) };
         let mut mix = self.s.mix_slew;
         for i in 0..48 {
             mix += 0.008 * (mix_tgt - mix);
@@ -426,6 +443,101 @@ impl RevState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Energy near `f` Hz (the strongest of f -1 %, f, f +1 %) by Goertzel.
+    fn tone_energy(w: &[f32], f: f64) -> f64 {
+        (-1..=1)
+            .map(|k| {
+                let c = 2.0 * (2.0 * std::f64::consts::PI * f * (1.0 + 0.01 * k as f64) / 48_000.0).cos();
+                let (mut s1, mut s2) = (0.0f64, 0.0f64);
+                for &x in w {
+                    let s0 = x as f64 + c * s1 - s2;
+                    s2 = s1;
+                    s1 = s0;
+                }
+                s1 * s1 + s2 * s2 - c * s1 * s2
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The wet tail (1.0..2.5 s) of a 0.5 s 220 Hz note into Shimmer Plate.
+    fn shimmer_tail(interval: u8, shimmer: u8) -> Vec<f32> {
+        let b = FxBlock::new(7, [110, 30, 127, shimmer]);
+        let mut tone = ToneCfg::default();
+        tone.set_shimmer_interval(interval);
+        let mut rv = Reverb::new();
+        let mut out = Vec::new();
+        for k in 0..2500usize {
+            let (mut l, mut r) = ([0.0f32; 48], [0.0f32; 48]);
+            for i in 0..48 {
+                let t = (k * 48 + i) as f32 / 48_000.0;
+                let x = if t < 0.5 { 0.4 * (2.0 * std::f32::consts::PI * 220.0 * t).sin() } else { 0.0 };
+                l[i] = x;
+                r[i] = x;
+            }
+            let dry = l;
+            rv.process(&mut l, &mut r, &b, &tone, &BlockCtx::new(&dry));
+            if k >= 1000 {
+                out.extend(l.iter().zip(dry.iter()).map(|(y, d)| y - d));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn shimmer_plate_climbs_by_the_presets_interval() {
+        for (iv, f) in [(0u8, 440.0), (1, 329.6), (2, 440.0), (2, 329.6), (3, 110.0)] {
+            let on = shimmer_tail(iv, 127);
+            let off = shimmer_tail(iv, 0);
+            let r_on = tone_energy(&on, f) / tone_energy(&on, 220.0);
+            let r_off = tone_energy(&off, f) / tone_energy(&off, 220.0);
+            let gain_db = 10.0 * (r_on / r_off).log10();
+            assert!(gain_db > 20.0, "interval {iv}, {f} Hz: +{gain_db:.1} dB");
+            assert!(10.0 * r_on.log10() > -20.0, "interval {iv}, {f} Hz: {:.1} dB under the note", 10.0 * r_on.log10());
+        }
+    }
+
+    #[test]
+    fn shimmer_plate_at_full_decay_never_runs_away() {
+        for iv in 0..4u8 {
+            let b = FxBlock::new(7, [127, 0, 127, 127]);
+            let mut tone = ToneCfg::default();
+            tone.set_shimmer_interval(iv);
+            let mut rv = Reverb::new();
+            let mut lv = [0.0f64; 3];
+            let mut peak = 0.0f32;
+            let mut seed = 11u32;
+            for k in 0..(40 * 1000usize) {
+                let (mut l, mut r) = ([0.0f32; 48], [0.0f32; 48]);
+                for i in 0..48 {
+                    if k * 48 + i < 9600 {
+                        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                        let x = 0.3 * ((seed >> 16) as f32 / 32_768.0 - 1.0);
+                        l[i] = x;
+                        r[i] = x;
+                    }
+                }
+                let dry = l;
+                rv.process(&mut l, &mut r, &b, &tone, &BlockCtx::new(&dry));
+                let slot = match k / 1000 {
+                    1 => 0,
+                    19 => 1,
+                    39 => 2,
+                    _ => usize::MAX,
+                };
+                for i in 0..48 {
+                    let w = l[i] - dry[i];
+                    assert!(w.is_finite());
+                    peak = peak.max(w.abs());
+                    if slot != usize::MAX {
+                        lv[slot] += (w * w) as f64;
+                    }
+                }
+            }
+            assert!(peak < 3.0, "interval {iv}: peak {peak}");
+            assert!(lv[2] < lv[1] && lv[1] < 4.0 * lv[0], "interval {iv}: {lv:?} (1-2 s, 19-20 s, 39-40 s)");
+        }
+    }
 
     #[test]
     fn clear_and_tail() {

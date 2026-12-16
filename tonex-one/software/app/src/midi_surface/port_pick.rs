@@ -30,8 +30,18 @@ pub fn preferred_controller(names: &[&str]) -> Option<String> {
 /// The wired controller to keep open, given the inputs present now (`(name, is_bluetooth)`) and
 /// the one picked before: that one while it is still there (a controller in use isn't swapped for
 /// a better one), else the preferred one.
+#[cfg(test)]
 pub fn pick_wired(ports: &[(&str, bool)], current: Option<&str>) -> Option<String> {
-    let wired: Vec<&str> = ports.iter().filter(|(_, bt)| !bt).map(|(n, _)| *n).collect();
+    pick_wired_ignoring(ports, current, &[])
+}
+
+/// Like [`pick_wired`], skipping any port name in `ignored`.
+pub fn pick_wired_ignoring(ports: &[(&str, bool)], current: Option<&str>, ignored: &[String]) -> Option<String> {
+    let wired: Vec<&str> = ports
+        .iter()
+        .filter(|(n, bt)| !bt && !ignored.iter().any(|ig| ig == n))
+        .map(|(n, _)| *n)
+        .collect();
     match current {
         Some(c) if wired.contains(&c) => Some(c.to_string()),
         _ => preferred_controller(&wired),
@@ -40,9 +50,28 @@ pub fn pick_wired(ports: &[(&str, bool)], current: Option<&str>) -> Option<Strin
 
 /// The service's filter: the wired pick and every Bluetooth controller's port, nothing else.
 pub fn filter_for(wired: Option<&str>, ports: &[(&str, bool)]) -> PortFilter {
-    let mut only: Vec<String> = wired.map(str::to_string).into_iter().collect();
-    only.extend(ports.iter().filter(|(n, bt)| *bt && Some(*n) != wired).map(|(n, _)| n.to_string()));
-    base_filter().only(only)
+    filter_for_ignoring(wired, ports, &[])
+}
+
+/// Like [`filter_for`], additionally excluding every port name in `ignored` so ignored devices
+/// stay closed and free for DAWs / other apps.
+pub fn filter_for_ignoring(wired: Option<&str>, ports: &[(&str, bool)], ignored: &[String]) -> PortFilter {
+    let mut only: Vec<String> = wired
+        .filter(|w| !ignored.iter().any(|ig| ig == w))
+        .map(str::to_string)
+        .into_iter()
+        .collect();
+    only.extend(
+        ports
+            .iter()
+            .filter(|(n, bt)| *bt && Some(*n) != wired && !ignored.iter().any(|ig| ig == n))
+            .map(|(n, _)| n.to_string()),
+    );
+    let mut f = base_filter().only(only);
+    if !ignored.is_empty() {
+        f = f.exclude_all(ignored.iter().cloned());
+    }
+    f
 }
 
 #[cfg(test)]
@@ -85,5 +114,17 @@ mod tests {
         let none = filter_for(None, &[("Keyboard", false)]);
         assert!(!none.allows("Keyboard"));
         assert!(!filter_for(Some("ToneX One MIDI"), &[]).allows("ToneX One MIDI"), "the pedal never, whatever the pick");
+    }
+
+    #[test]
+    fn ignored_ports_are_skipped_and_fall_back_to_next_controller() {
+        let ports = [("Keystation 61", false), ("AXE I/O MIDI", false), ("M-VAVE Chocolate", false)];
+        let ignored = vec!["Keystation 61".to_string(), "AXE I/O MIDI".to_string()];
+        let pick = pick_wired_ignoring(&ports, Some("Keystation 61"), &ignored);
+        assert_eq!(pick.as_deref(), Some("M-VAVE Chocolate"));
+        let f = filter_for_ignoring(pick.as_deref(), &ports, &ignored);
+        assert!(f.allows("M-VAVE Chocolate"));
+        assert!(!f.allows("Keystation 61"));
+        assert!(!f.allows("AXE I/O MIDI"));
     }
 }

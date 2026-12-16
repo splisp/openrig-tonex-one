@@ -9,11 +9,14 @@
  *   - Sub-cent parabolic interpolation + jitter smoothing for rock-solid LED feedback
  * ============================================================================ */
 
-#define TUNER_N        1024u
-#define TUNER_W        512u   /* correlation window length */
-#define TUNER_TAU_MIN  9u     /* 12000 / 9   = 1333 Hz */
-#define TUNER_TAU_MAX  310u   /* 12000 / 310 = 38.7 Hz (below low Bass E1!) */
-#define TUNER_LAGS_PER_BLOCK 14u
+#define TUNER_N              1024u
+#define TUNER_W              512u   /* correlation window length */
+#define TUNER_TAU_MIN        9u     /* 12000 / 9   = 1333 Hz */
+#define TUNER_TAU_MAX        310u   /* 12000 / 310 = 38.7 Hz (below low Bass E1!) */
+#define TUNER_LAGS_PER_BLOCK 14u    /* visual tuner UI active */
+#define TUNER_LAGS_TRACK     4u     /* background Feedbacker tracking: ~3.5x lower peak CPU */
+#define TUNER_PERIOD_ACTIVE  35u    /* ms between YIN starts when visual tuner is open */
+#define TUNER_PERIOD_TRACK   60u    /* ms between YIN starts when only Feedbacker tracks */
 
 /* The sample buffers (9.4 KB) live in zero-wait ITCM, uninitialised (tuner_init clears the ring;
  * the snapshot and the difference row are written before they're read). They used to sit in OCRAM
@@ -33,10 +36,10 @@ static float    g_lp2              __attribute__((section(".dtcm")));
 
 /* Incremental YIN search state */
 static uint8_t  g_yin_busy         __attribute__((section(".dtcm")));
+static uint8_t  g_yin_valley       __attribute__((section(".dtcm"))); /* entered first valley < 0.18 */
 static uint16_t g_yin_tau          __attribute__((section(".dtcm")));
+static uint16_t g_yin_end_tau      __attribute__((section(".dtcm"))); /* last lag populated (early exit) */
 static float    g_yin_run_sum      __attribute__((section(".dtcm")));
-static uint16_t g_yin_best_tau     __attribute__((section(".dtcm")));
-static float    g_yin_best_cmnd    __attribute__((section(".dtcm")));
 static uint16_t g_hold_blocks      __attribute__((section(".dtcm")));
 static float    g_cents_smooth     __attribute__((section(".dtcm")));
 static uint8_t  g_track            __attribute__((section(".dtcm"))); /* blocks of tracking left */
@@ -73,6 +76,8 @@ void tuner_init(void) {
     g_since_start = 0u;
     g_lp1 = g_lp2 = 0.0f;
     g_yin_busy = 0u;
+    g_yin_valley = 0u;
+    g_yin_end_tau = TUNER_TAU_MAX;
     g_hold_blocks = 0u;
     g_cents_smooth = 0.0f;
 }
@@ -85,6 +90,8 @@ void tuner_set_active(int on) {
     g_ts.cents  = 0;
     g_ts.freq_hz = 0.0f;
     g_yin_busy = 0u;
+    g_yin_valley = 0u;
+    g_yin_end_tau = TUNER_TAU_MAX;
     g_since_start = 0u;
     g_hold_blocks = 0u;
     g_cents_smooth = 0.0f;
@@ -96,13 +103,15 @@ const tuner_state_t *tuner_state(void) {
 
 static void finish_yin_result(void) {
     /* Look for first local minimum below threshold 0.18 (prevents octave errors!) */
+    uint16_t max_tau = g_yin_end_tau;
+    if (max_tau > TUNER_TAU_MAX) max_tau = TUNER_TAU_MAX;
     uint16_t best_tau = 0u;
     float best_val = 1.0f;
-    for (uint16_t tau = TUNER_TAU_MIN; tau <= TUNER_TAU_MAX; tau++) {
+    for (uint16_t tau = TUNER_TAU_MIN; tau <= max_tau; tau++) {
         float v = g_diff[tau];
         if (v < 0.18f) {
             /* Walk down to the exact local valley */
-            while (tau + 1u <= TUNER_TAU_MAX && g_diff[tau + 1u] < g_diff[tau]) {
+            while (tau + 1u <= max_tau && g_diff[tau + 1u] < g_diff[tau]) {
                 tau++;
             }
             best_tau = tau;
@@ -115,7 +124,7 @@ static void finish_yin_result(void) {
         }
     }
 
-    if (best_tau >= TUNER_TAU_MIN && best_tau < TUNER_TAU_MAX && best_val < 0.22f) {
+    if (best_tau >= TUNER_TAU_MIN && best_tau < max_tau && best_val < 0.22f) {
         /* Parabolic interpolation around best_tau for sub-cent accuracy */
         float y0 = g_diff[best_tau - 1u];
         float y1 = g_diff[best_tau];
@@ -189,9 +198,10 @@ void tuner_process_48(const float in_di[48]) {
         }
     }
 
-    /* 2. Kick off a new YIN analysis every ~35 ms (when idle) if signal energy is above noise floor */
+    /* 2. Kick off a new YIN analysis periodically (when idle) if signal energy is above noise floor */
+    uint32_t period = g_ts.active ? TUNER_PERIOD_ACTIVE : TUNER_PERIOD_TRACK;
     g_since_start++;
-    if (!g_yin_busy && g_since_start >= 35u) {
+    if (!g_yin_busy && g_since_start >= period) {
         g_since_start = 0u;
         /* Unroll ring into linear snapshot & compute RMS energy */
         float energy = 0.0f;
@@ -203,30 +213,55 @@ void tuner_process_48(const float in_di[48]) {
         }
         /* Noise gate threshold (~-52 dBFS RMS) so ambient hum never triggers false notes */
         if (energy > 0.0020f) {
-            g_yin_busy      = 1u;
-            g_yin_tau       = 1u;
-            g_yin_run_sum   = 0.0f;
-            g_yin_best_tau  = 0u;
-            g_yin_best_cmnd = 1.0f;
-            g_diff[0]       = 1.0f;
+            g_yin_busy    = 1u;
+            g_yin_valley  = 0u;
+            g_yin_tau     = 1u;
+            g_yin_end_tau = TUNER_TAU_MAX;
+            g_yin_run_sum = 0.0f;
+            g_diff[0]     = 1.0f;
         }
     }
 
-    /* 3. Execute one tiny incremental slice of YIN lags (~5% CPU, zero dropout!) */
+    /* 3. Execute one incremental slice of YIN lags; early-exit as soon as first valley < 0.18 rises */
     if (g_yin_busy) {
         uint16_t tau = g_yin_tau;
         float rsum = g_yin_run_sum;
-        uint16_t end_tau = (uint16_t)(tau + TUNER_LAGS_PER_BLOCK);
+        uint16_t lags = g_ts.active ? TUNER_LAGS_PER_BLOCK : TUNER_LAGS_TRACK;
+        uint16_t end_tau = (uint16_t)(tau + lags);
         if (end_tau > (uint16_t)(TUNER_TAU_MAX + 1u)) end_tau = (uint16_t)(TUNER_TAU_MAX + 1u);
 
         for (; tau < end_tau; tau++) {
-            float d = 0.0f;
-            for (uint32_t j = 0; j < TUNER_W; j++) {
-                float diff = g_snap[j] - g_snap[j + tau];
-                d += diff * diff;
+            /* 4x unrolled independent accumulators break the Cortex-M7 FPU serial add dependency */
+            float d0 = 0.0f, d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
+            const float *a = g_snap;
+            const float *b = g_snap + tau;
+            for (uint32_t j = 0; j < TUNER_W; j += 4u) {
+                float x0 = a[j]      - b[j];
+                float x1 = a[j + 1u] - b[j + 1u];
+                float x2 = a[j + 2u] - b[j + 2u];
+                float x3 = a[j + 3u] - b[j + 3u];
+                d0 += x0 * x0;
+                d1 += x1 * x1;
+                d2 += x2 * x2;
+                d3 += x3 * x3;
             }
+            float d = (d0 + d1) + (d2 + d3);
             rsum += d;
-            g_diff[tau] = (rsum > 1e-12f) ? (d * (float)tau / rsum) : 1.0f;
+            float cmnd = (rsum > 1e-12f) ? (d * (float)tau / rsum) : 1.0f;
+            g_diff[tau] = cmnd;
+
+            if (tau >= TUNER_TAU_MIN) {
+                if (g_yin_valley) {
+                    if (cmnd >= g_diff[tau - 1u]) {
+                        /* tau - 1 is the exact first valley below 0.18, and g_diff[tau] is ready for parabolic fit. */
+                        g_yin_end_tau = tau;
+                        tau = (uint16_t)(TUNER_TAU_MAX + 1u);
+                        break;
+                    }
+                } else if (cmnd < 0.18f) {
+                    g_yin_valley = 1u;
+                }
+            }
         }
         g_yin_tau = tau;
         g_yin_run_sum = rsum;

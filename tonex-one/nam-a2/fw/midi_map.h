@@ -30,7 +30,7 @@ enum {
     MM_ACT_TOGGLE_TRAILS = 4,
     MM_ACT_TOGGLE_FX     = 5, /* arg0 = block 0..11 */
     MM_ACT_SET_FX_PARAM  = 6, /* arg0 = block 0..11, arg1 = pidx 0..3 (continuous CC!) */
-    MM_ACT_SET_KNOB_CC   = 7, /* arg0 = pedal parameter 14..36 (param_sysex.h, continuous CC!) */
+    MM_ACT_SET_KNOB_CC   = 7, /* arg0 = pedal parameter 14..44 (param_sysex.h, continuous CC!) */
     MM_ACT_SET_STOMP     = 8, /* arg0 = mode 0..2 */
     MM_ACT_NEXT_SLOT       = 9,
     MM_ACT_PREV_SLOT       = 10,

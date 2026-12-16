@@ -1,7 +1,7 @@
 #ifndef TONEX_FX_PLATE_H
 #define TONEX_FX_PLATE_H
 
-/* Figure-of-eight reverb tank (Reverb models 5 Studio Plate and 6 Cloud), built from Jon
+/* Figure-of-eight reverb tank (Reverb models 5 Studio Plate, 6 Cloud and 7 Shimmer Plate), built from Jon
  * Dattorro's "Effect Design, Part 1" (J. Audio Eng. Soc., 1997). Runs at 24 kHz with 32-bit float
  * delay lines and 2nd-order 8.5 kHz Butterworth anti-aliasing / reconstruction filters (fw v1.3.57):
  * eliminates fp16 quantization hiss, 24 kHz aliasing/mirror images, tank clipping, and excessive
@@ -11,11 +11,19 @@
 
 #include <stdint.h>
 
+#include "cold.h"
+
 /* 32-bit float counts for the split 24 kHz tank:
  *   fast_mem: 6,892 floats (27,568 bytes <= 30,208 B rev_tank_t in DTCM / OCRAM)
- *   slow_mem: 8,194 floats (32,776 bytes in SDRAM per reverb instance) */
+ *   slow_mem: 8,674 floats (d1..d3 + 20 ms pre-delay in SDRAM per reverb instance), then from
+ *             PLATE_SHIM_OFF the Shimmer Plate's two pitch-shifter rings (2 x PLATE_SHIM_N) */
 #define PLATE_FAST_SAMPLES 6900u
-#define PLATE_SLOW_SAMPLES 8200u
+#define PLATE_SHIM_N       2048u
+#define PLATE_SHIM_OFF     8704u
+#define PLATE_SLOW_SAMPLES (PLATE_SHIM_OFF + 2u * PLATE_SHIM_N)
+
+/* plate_setup kinds (plate_t.mode is kind + 1) */
+enum { PLATE_STUDIO = 0, PLATE_CLOUD = 1, PLATE_SHIMMER = 2 };
 
 typedef struct {
     uint16_t off, len, idx; /* place in fast_mem or slow_mem, ring length, write position */
@@ -23,6 +31,7 @@ typedef struct {
 
 typedef struct {
     plate_line_t in_ap[4];               /* input diffusers (fast_mem) */
+    plate_line_t pre_dly;                /* natural pre-delay (slow_mem: 15 ms Studio Plate, 20 ms Cloud) */
     plate_line_t ap1, d1, ap2, d2;       /* left half: ap1/ap2 in fast_mem, d1/d2 in slow_mem */
     plate_line_t ap3, d3, ap4, d4;       /* right half: ap3/ap4/d4 in fast_mem, d3 in slow_mem */
     uint16_t     tap_l[7], tap_r[7];     /* output taps, in 24 kHz samples */
@@ -36,17 +45,27 @@ typedef struct {
     float        aa_in_z1, aa_in_z2;
     float        aa_ol_z1, aa_ol_z2;
     float        aa_or_z1, aa_or_z2;
-    uint8_t      mode;                   /* 0 = not laid out, 1 = Studio Plate, 2 = Cloud */
+    /* Shimmer Plate: a pitch shifter in each half's feedback, so every trip round the tank climbs
+     * (or falls) by the interval */
+    uint32_t     shim_ph[2];             /* grain phase per half */
+    int32_t      shim_inc[2];            /* phase step per 24 kHz sample: sets the interval */
+    float        shim_lp[2][2];          /* ~5 kHz low-pass in front of each shifter (no fold-back) */
+    float        shim_hx[2], shim_hy[2]; /* 150 Hz high-pass on the shifted feedback (2 stages) */
+    float        shim_hx2[2], shim_hy2[2];
+    uint16_t     shim_wr;                /* write position in both rings */
+    uint8_t      shim_iv;                /* the interval shim_inc is set for (0xFF: not yet) */
+    uint8_t      mode;                   /* 0 = not laid out, 1 = Studio Plate, 2 = Cloud, 3 = Shimmer Plate */
 } plate_t;
 
-/* Lays the tank out for Studio Plate (cloud 0) or Cloud (1) and resets its state. The caller
- * clears fast_mem and slow_mem (old contents mean nothing in the new layout). */
-void plate_setup(plate_t *P, int cloud);
+/* Lays the tank out for `kind` (PLATE_*) and resets its state. The caller clears fast_mem and
+ * slow_mem (old contents mean nothing in the new layout). */
+COLD_TEXT void plate_setup(plate_t *P, int kind);
 
 /* One 48-sample block: mono in at 48 kHz, stereo wet out at 48 kHz (before mix and width).
- * decay and damping are the knob positions, 0..1. */
+ * decay, damping and shimmer are the knob positions, 0..1; shimmer (how much of the feedback is
+ * pitch-shifted) and interval (REV_SHIM_*) only count for the Shimmer Plate. */
 void plate_block(plate_t *P, float *fast_mem, float *slow_mem,
                  const float in[48], float out_l[48], float out_r[48],
-                 float decay, float damping);
+                 float decay, float damping, float shimmer, uint8_t interval);
 
 #endif /* TONEX_FX_PLATE_H */

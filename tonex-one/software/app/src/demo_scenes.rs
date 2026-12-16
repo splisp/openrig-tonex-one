@@ -7,7 +7,6 @@ use crate::flash_backup::StockBackupJob;
 use crate::intent::UiState;
 use crate::key_map::KeyMap;
 use crate::sdp::FirmwareBootState;
-use crate::tone3000::Tone3000;
 use crate::tonex_audio::AudioEndpoint;
 use crate::tonex::{DuplicateDraft, TonexIntent, TonexManager, TonexSelection};
 use openrig_core::support::Support;
@@ -91,7 +90,7 @@ pub fn apply(
     fw_boot: &mut FirmwareBootState,
     updater: &mut Updater,
     support: &mut Support,
-    tone3000: &mut Tone3000,
+    tone3000: &mut openrig_tone3000::Browser,
     key_map: &mut KeyMap,
     ui: &mut UiState,
 ) {
@@ -117,10 +116,12 @@ pub fn apply(
     tonex.pedal_setlist = Some(idx);
 
     // `OPENRIG_SHOT_PANE`: the phone pane (`presets`, `chain`, `edit`), the tablet's setlist
-    // drawer (`drawer`), the touch "more" sheet (`more`) or the Stage view (`stage`).
+    // drawer (`drawer`), the touch "more" sheet (`more`), the Controllers panel (`controllers`)
+    // or the Stage view (`stage`).
     if let Ok(pane) = std::env::var("OPENRIG_SHOT_PANE") {
         match pane.trim() {
             "more" => ui.chrome.more_open = true,
+            "controllers" => ui.chrome.controllers_open = true,
             "drawer" => ui.chrome.presets_drawer = true,
             "stage" => ui.stage_view = true,
             name => {
@@ -230,6 +231,20 @@ pub fn apply(
                 "10,158 / 16,384 KB · 310 KB/s · ~20s left",
             ));
         }
+        "fw-step2-weak" => {
+            fw_boot.open = true;
+            fw_boot.verified_backup_path = None;
+            tonex.backup_job = Some(StockBackupJob::demo_status(crate::flash_backup::BackupStatus::NeedsOk {
+                path: PathBuf::from("backups/tonex_one_stock_EF4018_16MB_3a91c07e.bin"),
+                notes: vec![
+                    "0x002748C4 bit 6: saved 0 (4 of 17 reads gave 1)".into(),
+                    "0x002748C8 bit 3: saved 0 (6 of 17 reads gave 1)".into(),
+                    "0x002748D0 bit 1: saved 1 (13 of 17 reads gave 1)".into(),
+                    "0x002748F4 bit 5: saved 0 (2 of 17 reads gave 1)".into(),
+                    "0x002748F4 bit 7: saved 0 (1 of 17 reads gave 1)".into(),
+                ],
+            }));
+        }
         "fw-step3" => {
             fw_boot.open = true;
             fw_boot.verified_backup_path =
@@ -249,6 +264,7 @@ pub fn apply(
         "footswitch-cycle" => footswitch_cycle(tonex),
         "cycle-preset-alt" => cycle_preset_alt(tonex),
         "pedalboard" => pedalboard(tonex),
+        "pedal-lock" => pedal_lock(tonex),
         "fx-limit" => fx_limit(tonex),
         "looper" => looper(tonex),
         "looper-old-fw" => looper_old_fw(tonex),
@@ -260,25 +276,24 @@ pub fn apply(
             tonex.tuner_note = 40; // E2
             tonex.tuner_cents = 2;
         }
-        "tone3000" => {
-            ui.tone3000.open = true;
-            ui.tone3000.tonex_target_slot = Some(tonex.selected_slot);
-            ui.tone3000.tonex_target_nam_unit = 0;
+        // "tone3000-list": the results alone (a phone shows the tone over the list).
+        // "tone3000-local": "On this computer", with stars, the file the slot holds and one the
+        // pedal can't play.
+        "tone3000" | "tone3000-list" | "tone3000-local" => {
+            ui.tone3000.open_for(Format::Nam, openrig_tone3000::Placement { slot: tonex.selected_slot as usize, unit: 0 });
+            ui.tone3000.query = "jcm800".into();
+            ui.tone3000.gears = vec![pod_tone3000::Gear::FullRig];
+            ui.tone3000.advance = true;
+            ui.tone3000.last_loaded = Some("Loaded “Plexi Lead 1968 - Bright Cranked” into 02 · Plexi Lead · NAM 1".into());
             tone3000.key = Some("t3k_pub_demo".into());
             tone3000.signed_in = true;
-            tone3000.local = demo_downloads();
-            tone3000.filter = pod_tone3000::Filter {
-                format: Format::Nam,
-                a2: true,
-            };
-            tone3000.results = Some((
-                "Marshall JCM800 A2".into(),
-                vec![
+            tone3000.replace_local(demo_downloads());
+            let tones = vec![
                     Tone {
                         id: 1001,
                         title: "1983 Marshall JCM800 2203 — Crunch & Lead (A2-Lite)".into(),
                         description: Some("Captured direct through reactive load with EL34 power stage.".into()),
-                        gear: Some("Marshall JCM800 2203".into()),
+                        gear: Some("amp-cab".into()),
                         format: Some("nam".into()),
                         license: Some("CC-BY-4.0".into()),
                         user: Some(User {
@@ -294,7 +309,7 @@ pub fn apply(
                         id: 1002,
                         title: "Friedman BE-100 Deluxe — Tight Rhythm (A2-Lite)".into(),
                         description: Some("Punchy hot-rodded British high-gain capture.".into()),
-                        gear: Some("Friedman BE-100".into()),
+                        gear: Some("amp".into()),
                         format: Some("nam".into()),
                         license: Some("CC-BY-4.0".into()),
                         user: Some(User {
@@ -310,7 +325,7 @@ pub fn apply(
                         id: 1003,
                         title: "Fender '65 Twin Reverb — Edge of Breakup (A2-Lite)".into(),
                         description: Some("Sparkling clean headroom for pedal platforms.".into()),
-                        gear: Some("Fender Twin Reverb".into()),
+                        gear: Some("amp-cab".into()),
                         format: Some("nam".into()),
                         license: Some("CC0-1.0".into()),
                         user: Some(User {
@@ -322,8 +337,47 @@ pub fn apply(
                         downloads_count: Some(1845),
                         favorites_count: Some(490),
                     },
-                ],
-            ));
+            ];
+            let model = |id: u64, name: &str, arch: u64| pod_tone3000::Model {
+                id,
+                name: name.into(),
+                tone_id: 1001,
+                architecture_version: arch.into(),
+                size: "lite".into(),
+                ..Default::default()
+            };
+            let models = vec![
+                model(10011, "JCM800 Gain 3 - Crunch.nam", 2),
+                model(10012, "JCM800 Gain 6 - Rhythm.nam", 2),
+                model(10013, "JCM800 Gain 9 - Lead.nam", 2),
+                model(10014, "JCM800 Gain 6 - Rhythm (A1 standard).nam", 1),
+            ];
+            if scene == "tone3000" {
+                // The slot plays one of the open tone's files: its row shows "Loaded".
+                let slot = tonex.selected_slot as usize;
+                tonex.presets_mut()[slot].capture_path = Some(PathBuf::from("TONE3000").join("JCM800 Gain 6 - Rhythm.nam").to_string_lossy().into_owned());
+            }
+            if scene != "tone3000-list" {
+                tone3000.opened = Some((tones[0].clone(), models));
+            }
+            tone3000.search = Some(openrig_tone3000::Listing {
+                source: openrig_tone3000::Source::Search(ui.tone3000.search()),
+                total: 48,
+                total_pages: 2,
+                page: 1,
+                tones,
+            });
+            if scene == "tone3000-local" {
+                ui.tone3000.tab = openrig_tone3000::Tab::Local;
+                let slot = tonex.selected_slot as usize;
+                tonex.presets_mut()[slot].capture_path = Some(PathBuf::from("TONE3000").join("Plexi Lead 1968 - Bright Cranked.nam").to_string_lossy().into_owned());
+                tone3000.replace_stars(["BE-100 Tight Rhythm.nam", "Plexi Lead 1968 - Bright Cranked.nam"].map(|f| PathBuf::from("TONE3000").join(f)));
+            }
+        }
+        // A/B Compare on, listening to B (the toolbar's "B · Ref ×").
+        "ab-compare" => {
+            tonex.apply(crate::tonex::TonexIntent::ToggleAbCompare);
+            tonex.apply(crate::tonex::TonexIntent::ToggleAbCompare);
         }
         "di-looper" => {
             tonex.selected_node = TonexSelection::Input;
@@ -348,6 +402,16 @@ pub fn apply(
             tonex.cab_mics[0].room_mix = 34;
             tonex.selected_node = TonexSelection::Block(FX_CAB1);
             tonex.inspector_filter = crate::tonex::InspectorFilter::SelectedOnly;
+        }
+        "controllers" => {
+            // The Controllers panel with a controller and a few mappings (Gear Forum, v1.5.12).
+            let mut map = MidiMap::default();
+            map.assign(Control::Cc { channel: 0, cc: 20 }, Target::TonexTuner);
+            map.assign(Control::Cc { channel: 0, cc: 21 }, Target::TonexFxParam { block: FX_DRIVE, pidx: 0 });
+            map.assign(Control::Note { channel: 0, note: 36 }, Target::TonexToggleBlock { block: FX_DRIVE });
+            map.assign(Control::Note { channel: 0, note: 37 }, Target::TonexBypass);
+            ui.demo_midi = Some(Router::new(map));
+            ui.chrome.controllers_open = true;
         }
         "midi-learn" => {
             tonex.fx[FX_DRIVE].enabled = true;
@@ -492,14 +556,16 @@ fn use_demo_audio_devices(tonex: &mut TonexManager) {
     tonex.audio.input_device_id = None;
 }
 
-/// Two NAM files for the TONE3000 window's "On this computer" list.
-fn demo_downloads() -> Vec<crate::tone3000::Local> {
-    let local = |file: &str, id: u64, title: &str, creator: &str| crate::tone3000::Local {
+/// Files for the TONE3000 window's "On this computer" list (two of them from the scene's results).
+fn demo_downloads() -> Vec<openrig_tone3000::Local> {
+    let local = |file: &str, id: u64, model_id: u64, title: &str, creator: &str| openrig_tone3000::Local {
         path: PathBuf::from("TONE3000").join(file),
-        kind: if file.ends_with(".wav") { pod_device::hub::ChainKind::Ir } else { pod_device::hub::ChainKind::Nam },
+        kind: if file.ends_with(".wav") { openrig_tone3000::FileKind::Ir } else { openrig_tone3000::FileKind::Nam },
+        modified: std::time::SystemTime::UNIX_EPOCH,
+        unplayable: None,
         credit: Provenance {
             tone_id: id,
-            model_id: id * 10,
+            model_id,
             title: title.into(),
             creator: creator.into(),
             license: Some("CC-BY-4.0".into()),
@@ -507,9 +573,15 @@ fn demo_downloads() -> Vec<crate::tone3000::Local> {
         },
     };
     vec![
-        local("Plexi Lead 1968 - Bright Cranked.nam", 1004, "Plexi Lead 1968 - Bright Cranked (A2-Lite)", "StudioCaptures"),
-        local("Boutique Clean - Edge of Breakup.nam", 1005, "Boutique Clean - Edge of Breakup (A2-Lite)", "VintageVault"),
-        local("4x12 Greenback - SM57 Cap Edge.wav", 1006, "4x12 Greenback - SM57 Cap Edge (IR)", "CabLab"),
+        local("JCM800 Gain 6 - Rhythm.nam", 1001, 10012, "1983 Marshall JCM800 2203 — Crunch & Lead (A2-Lite)", "StudioCaptures"),
+        local("BE-100 Tight Rhythm.nam", 1002, 10021, "Friedman BE-100 Deluxe — Tight Rhythm (A2-Lite)", "ToneLabAudio"),
+        local("Plexi Lead 1968 - Bright Cranked.nam", 1004, 10040, "Plexi Lead 1968 - Bright Cranked (A2-Lite)", "StudioCaptures"),
+        local("Boutique Clean - Edge of Breakup.nam", 1005, 10050, "Boutique Clean - Edge of Breakup (A2-Lite)", "VintageVault"),
+        local("4x12 Greenback - SM57 Cap Edge.wav", 1006, 10060, "4x12 Greenback - SM57 Cap Edge (IR)", "CabLab"),
+        openrig_tone3000::Local {
+            unplayable: Some("Not an A2 capture: ToneX One plays NAM A2 (A2-Lite) captures".into()),
+            ..local("Full Rig 5150 - Standard.nam", 1007, 10070, "Full Rig Peavey 5150 (standard NAM)", "jpisoutoftune")
+        },
     ]
 }
 
@@ -555,6 +627,15 @@ fn feature_scene(tonex: &mut TonexManager, scene: &str) -> Option<usize> {
         "fx-cloud" => {
             tonex.fx[FX_REVERB].model = 6; // Cloud
             tonex.fx[FX_REVERB].p = [90, 50, 60, 127];
+            FX_REVERB
+        }
+        "fx-shimmer-plate" | "fx-shimmer-plate-old-fw" => {
+            tonex.fx[FX_REVERB].model = 7; // Shimmer Plate
+            tonex.fx[FX_REVERB].p = [100, 36, 52, 84];
+            tonex.fx_tone.set_shimmer_interval(2); // +1 Oct & +5th
+            if scene.ends_with("old-fw") {
+                tonex.fw_ver = Some((1, 3, 70));
+            }
             FX_REVERB
         }
         "fx-4tap" => {
@@ -727,6 +808,7 @@ pub fn maintain(tonex: &mut TonexManager) {
         "footswitch-cycle" => footswitch_cycle(tonex),
         "cycle-preset-alt" => cycle_preset_alt(tonex),
         "pedalboard" => pedalboard(tonex),
+        "pedal-lock" => pedal_lock(tonex),
         "fx-limit" => fx_limit(tonex),
         "looper" => looper(tonex),
         "looper-old-fw" => looper_old_fw(tonex),
@@ -798,6 +880,16 @@ fn pedalboard(tonex: &mut TonexManager) {
     tonex.pb_focus = tonex.chain_order[5];
     tonex.selected_node = TonexSelection::Block(tonex.pb_focus as usize);
     tonex.inspector_filter = crate::tonex::InspectorFilter::SelectedOnly;
+}
+
+/// "pedal-lock": the footswitch drawer with the pedal reporting Pedal Lock on knobs and ALT
+/// (firmware v1.3.70+).
+fn pedal_lock(tonex: &mut TonexManager) {
+    tonex.show_hardware_drawer = true;
+    tonex.show_knob_drawer = false;
+    tonex.stomp_mode = 1;
+    tonex.pedal_lock = pod_midi::tonex::PedalLock::Knobs;
+    tonex.fw_ver = Some(pod_midi::tonex::PEDAL_LOCK_FW);
 }
 
 /// "fx-limit": a preset with two delays (Delay and Mod 2 slots), and the message for a third.

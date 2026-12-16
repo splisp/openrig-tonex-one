@@ -56,7 +56,7 @@ impl SharedLibrary {
             }
         }
         self.entries
-            .sort_by(|a, b| a.snapshot.name.to_lowercase().cmp(&b.snapshot.name.to_lowercase()));
+            .sort_by_cached_key(|e| e.snapshot.name.to_lowercase());
     }
 
     pub fn save_entry(
@@ -76,14 +76,20 @@ impl SharedLibrary {
         let path = self.dir.join(format!("{id}.json"));
         let json = serde_json::to_string_pretty(&entry)?;
         store::write_atomic(&path, json.as_bytes())?;
-        self.reload();
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.id == id) {
+            *existing = entry.clone();
+        } else {
+            self.entries.push(entry.clone());
+        }
+        self.entries
+            .sort_by_cached_key(|e| e.snapshot.name.to_lowercase());
         Ok(entry)
     }
 
     pub fn delete_entry(&mut self, id: &str) {
         let path = self.dir.join(format!("{}.json", store::safe_file_name(id)));
         let _ = std::fs::remove_file(path);
-        self.reload();
+        self.entries.retain(|e| e.id != id);
     }
 }
 

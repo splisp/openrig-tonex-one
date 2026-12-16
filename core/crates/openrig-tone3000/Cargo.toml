@@ -1,0 +1,14 @@
+[package]
+name = "openrig-tone3000"
+description = "The TONE3000 browser every OpenRig app shares: search, your lists, files on this computer, load into the app"
+edition.workspace = true
+version = "1.0.0"
+license.workspace = true
+
+[dependencies]
+openrig-core.workspace = true
+pod-tone3000.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell"] }

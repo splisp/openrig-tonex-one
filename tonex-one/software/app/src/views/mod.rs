@@ -1,5 +1,6 @@
 pub mod comp_card;
 pub mod controllers_menu;
+pub mod dyneq_editor;
 pub mod firmware;
 pub mod knob_menu;
 pub mod midi_menu;

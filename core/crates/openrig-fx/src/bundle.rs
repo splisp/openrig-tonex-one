@@ -225,9 +225,20 @@ impl Bundle {
         report
     }
 
+    /// Drops every asset's local path, keeping its hash and name. A bundle is someone else's file:
+    /// a path in it (absolute, relative, a network share) must never be read or exported later.
+    /// [`Bundle::unpack`] does this first; call it yourself when importing without unpacking.
+    pub fn forget_paths(&mut self) {
+        for a in self.payload.assets_mut() {
+            a.path.clear();
+        }
+    }
+
     /// Writes the embedded files into `out_dir` (as `<hash8>_<name>`, reusing ones already there)
     /// and points every asset at its unpacked file. Files that fail their hash check are skipped.
+    /// Assets keep no path from the bundle itself ([`Bundle::forget_paths`]).
     pub fn unpack(&mut self, out_dir: &Path) -> std::io::Result<UnpackReport> {
+        self.forget_paths();
         let mut report = UnpackReport::default();
         let mut placed: BTreeMap<String, PathBuf> = BTreeMap::new();
         for (sha, f) in &self.files {
@@ -383,6 +394,22 @@ mod tests {
         let rep = b2.unpack(&d.join("out")).unwrap();
         assert_eq!(rep.damaged, vec!["x.wav".to_string()]);
         assert_eq!(rep.not_included, vec!["Capture".to_string()]);
+    }
+
+    /// Gear Forum (Richard_G, on ToneX's bundles): a crafted bundle could keep a path to any local
+    /// file or network share, which a later export would read. Only the bundle's own files count.
+    #[test]
+    fn paths_inside_a_bundle_are_never_kept() {
+        let d = tmp("paths");
+        let mut c = chain_with(Path::new(r"\\attacker\share\x.nam"), "Evil");
+        c.blocks[0].assets.push(AssetRef { role: "ir".into(), name: "Key".into(), sha256: "ab".repeat(32), path: "/home/u/.ssh/id_ed25519".into() });
+        let json = Bundle::new("crafted", Payload::Preset { preset: c }).to_json();
+        let mut b = Bundle::from_json(&json).unwrap();
+        let rep = b.unpack(&d.join("out")).unwrap();
+        assert_eq!(rep.not_included, vec!["Key".to_string()]);
+        let Payload::Preset { preset } = &b.payload else { panic!() };
+        assert!(preset.blocks[0].assets.iter().all(|a| a.path.is_empty()));
+        assert_eq!(preset.blocks[0].assets[1].sha256, "ab".repeat(32), "the hash stays, to find the file locally");
     }
 
     #[test]

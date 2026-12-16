@@ -7,6 +7,11 @@
 //! inside the bundle and unpacked into `pod_store::data_dir()/imported/<hash>/<original name>` on
 //! import, so any shared preset, setlist, or backup works on another PC and every capture keeps its
 //! own name (the Amp / NAM card shows the capture's file name).
+//!
+//! A bundle is someone else's file, so nothing in it picks where a file lands or which file is read
+//! (Gear Forum, Richard_G): the folder is the hash of the bytes as unpacked, the name goes through
+//! [`disk_file_name`], and a preset path that isn't one of the bundle's own files is dropped on
+//! import. Export embeds only what is a capture or an IR by its content ([`embeddable`]).
 
 use crate::fx_favorites::FxPresetEntry;
 use crate::tonex::{TonexPreset, TonexSetlist};
@@ -101,7 +106,9 @@ fn without_import_prefix(name: &str, hash: u64) -> &str {
 
 /// `name` as a file on any OS: only what Windows, macOS or Linux can't store is replaced
 /// (`\ / : * ? " < > |` and control characters; no trailing dot or space), at most 120 characters.
-/// Accents and other letters stay, so the capture's name reads as its maker wrote it.
+/// Accents and other letters stay, so the capture's name reads as its maker wrote it. The result
+/// is always one plain file name: never a path, `.` or `..`, or a Windows device name (`CON`,
+/// `NUL`, `COM1`...), which gets a leading `_`.
 fn disk_file_name(name: &str) -> String {
     let s: String = name
         .chars()
@@ -109,16 +116,51 @@ fn disk_file_name(name: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
     let s = s.trim_end_matches(['.', ' ']).trim_start();
-    if s.is_empty() { "file.bin".into() } else { s.to_string() }
+    if s.is_empty() {
+        return "file.bin".into();
+    }
+    let stem = s.split('.').next().unwrap_or(s).trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if device { format!("_{s}") } else { s.to_string() }
 }
 
+/// Largest capture or IR a bundle carries. NAM captures are a few MB; anything this big isn't one.
+const MAX_EMBED_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `bytes` is something the app loads as a capture or an IR: a `.namb` (its magic), a WAV (RIFF
+/// ... WAVE) or a NAM JSON capture (an object with `weights`). Export embeds nothing else, so a
+/// path that points elsewhere (a document, a key file) never ends up inside a bundle.
+fn embeddable(bytes: &[u8]) -> bool {
+    let namb = bytes.starts_with(b"BMAN");
+    let wav = bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE";
+    let json = {
+        let t = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        t.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') && t.windows(9).any(|w| w == b"\"weights\"")
+    };
+    namb || wav || json
+}
+
+/// Embeds the capture or IR at `opt` (the exported copy of a preset) and points `opt` at it. A file
+/// that can't be read or isn't a capture or IR is left out and its path dropped from the bundle:
+/// import would drop it anyway, and a local path (with the user's folder name) has no business in
+/// a file people share.
 fn embed_path(opt: &mut Option<String>, files: &mut BTreeMap<String, EmbeddedFile>) {
-    let Some(raw_path) = opt.clone() else { return };
+    let Some(raw_path) = opt.take() else { return };
     if raw_path.starts_with(EMBED_PREFIX) {
+        *opt = Some(raw_path);
         return;
     }
     let p = Path::new(&raw_path);
+    if !std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_EMBED_BYTES) {
+        return;
+    }
     let Ok(bytes) = std::fs::read(p) else { return };
+    if !embeddable(&bytes) {
+        return;
+    }
     let hash = fnv1a_64(&bytes);
     let fname = without_import_prefix(p.file_name().and_then(|s| s.to_str()).unwrap_or("asset.bin"), hash).to_string();
     let key = format!("{hash:016x}_{}", sanitize_filename(&fname));
@@ -136,27 +178,21 @@ fn embed_preset_assets(preset: &mut TonexPreset, files: &mut BTreeMap<String, Em
     embed_path(&mut preset.cab2_ir_path, files);
 }
 
+/// Points `opt` at its embedded file, unpacked under `out_dir`. Only the bundle's own files are
+/// kept: any other path (absolute, relative, a network share) is dropped, so a crafted bundle can't
+/// make the app read, or later export, a file of the bundle's choosing.
 fn unpack_path(opt: &mut Option<String>, files: &BTreeMap<String, EmbeddedFile>, out_dir: &Path) {
-    let Some(raw) = opt.clone() else { return };
-    let Some(key) = raw.strip_prefix(EMBED_PREFIX) else { return };
-    let Some(ef) = files.get(key) else {
-        *opt = None;
-        return;
-    };
-    let Ok(bytes) = b64_decode(&ef.data_b64) else {
-        *opt = None;
-        return;
-    };
-    // One folder per file content, the file under its own name: no clashes, and the name the
-    // app shows (the file name) is the capture's, not a hash.
-    let short_hash = key.split('_').next().unwrap_or("asset");
-    let dir = out_dir.join(&short_hash[..short_hash.len().min(16)]);
+    let Some(raw) = opt.take() else { return };
+    let Some(ef) = raw.strip_prefix(EMBED_PREFIX).and_then(|key| files.get(key)) else { return };
+    let Ok(bytes) = b64_decode(&ef.data_b64) else { return };
+    // One folder per file content, named by the hash of the bytes themselves (never by the bundle's
+    // key), the file under its own name: no clashes, and the name the app shows is the capture's.
+    let hash = fnv1a_64(&bytes);
     // A bundle exported from files an older import unpacked still carries their prefix.
-    let name = u64::from_str_radix(short_hash, 16).map_or(ef.filename.as_str(), |h| without_import_prefix(&ef.filename, h));
-    let dst: PathBuf = dir.join(disk_file_name(name));
-    if !dst.exists() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = pod_store::write_atomic(&dst, &bytes);
+    let dst = out_dir.join(format!("{hash:016x}")).join(disk_file_name(without_import_prefix(&ef.filename, hash)));
+    // Reuse a copy only if it holds these bytes: the hash isn't cryptographic.
+    if std::fs::read(&dst).ok().as_deref() != Some(&bytes[..]) && pod_store::write_atomic(&dst, &bytes).is_err() {
+        return;
     }
     *opt = Some(dst.to_string_lossy().into_owned());
 }
@@ -364,6 +400,10 @@ fn b64_decode(input: &str) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// The smallest file each check takes for a capture / an IR.
+    const NAM: &[u8] = b"{\"version\": \"0.5.4\", \"architecture\": \"WaveNet\", \"weights\": [0.5]}";
+    const WAV: &[u8] = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("openrig-bundle-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -399,8 +439,8 @@ mod tests {
     fn a_restored_backup_keeps_every_capture_and_ir_name() {
         let src = scratch("src");
         let (nam, ir) = (src.join("3_Plexi Crunch \u{e9}t\u{e9}.nam"), src.join("V30 SM57.wav"));
-        std::fs::write(&nam, b"nam bytes").unwrap();
-        std::fs::write(&ir, b"ir bytes").unwrap();
+        std::fs::write(&nam, NAM).unwrap();
+        std::fs::write(&ir, WAV).unwrap();
         let preset = TonexPreset {
             capture_path: Some(nam.to_string_lossy().into_owned()),
             cab1_ir_path: Some(ir.to_string_lossy().into_owned()),
@@ -415,7 +455,7 @@ mod tests {
         let BundlePayload::Preset { preset } = payload else { panic!("not a preset bundle") };
         assert_eq!(stem(&preset.capture_path), "3_Plexi Crunch \u{e9}t\u{e9}");
         assert_eq!(stem(&preset.cab1_ir_path), "V30 SM57");
-        assert_eq!(std::fs::read(preset.capture_path.as_deref().unwrap()).unwrap(), b"nam bytes");
+        assert_eq!(std::fs::read(preset.capture_path.as_deref().unwrap()).unwrap(), NAM);
 
         // Importing it again reuses the same files.
         let (again, _) = import_bundle_into(&file, &out).unwrap();
@@ -428,7 +468,7 @@ mod tests {
     /// of stacking another prefix.
     #[test]
     fn an_old_import_prefix_is_dropped_on_export_and_import() {
-        let bytes = b"capture bytes";
+        let bytes = NAM;
         let h = fnv1a_64(bytes);
         let old_name = format!("{:08x}_3_Plexi Crunch.nam", h >> 32);
         assert_eq!(without_import_prefix(&old_name, h), "3_Plexi Crunch.nam");
@@ -459,5 +499,125 @@ mod tests {
         assert_eq!(disk_file_name("a/b:c*d?.nam"), "a_b_c_d_.nam");
         assert_eq!(disk_file_name("name. "), "name");
         assert_eq!(disk_file_name(""), "file.bin");
+        // Never a path or a special name.
+        assert_eq!(disk_file_name(".."), "file.bin");
+        assert_eq!(disk_file_name("."), "file.bin");
+        assert_eq!(disk_file_name("../../.zshenv"), ".._.._.zshenv");
+        assert_eq!(disk_file_name("CON"), "_CON");
+        assert_eq!(disk_file_name("nul.wav"), "_nul.wav");
+        assert_eq!(disk_file_name("com7.nam"), "_com7.nam");
+        assert_eq!(disk_file_name("Console.nam"), "Console.nam");
+        assert_eq!(disk_file_name("COM.nam"), "COM.nam");
+    }
+
+    /// A bundle with a crafted key, file name and paths (Gear Forum, Richard_G): every file lands
+    /// in `out/<16 hex digits of its bytes>/`, and no path from the bundle survives except its own
+    /// embedded files.
+    #[test]
+    fn a_crafted_bundle_cannot_write_outside_the_import_folder_or_keep_outside_paths() {
+        let dir = scratch("crafted");
+        let out = dir.join("imported");
+        let evil = b"{\"weights\": [], \"payload\": \"echo pwned\"}";
+        let enc = b64_encode(evil);
+        let ef = |name: &str| EmbeddedFile { filename: name.into(), data_b64: enc.clone() };
+        let mut files = BTreeMap::new();
+        // Keys that used to pick the folder: parent dirs, an absolute path, and a multi-byte
+        // character across byte 16 (which used to panic the slice).
+        files.insert("../../../.._x".to_string(), ef(".zshenv"));
+        files.insert(format!("{}_x", dir.join("abs").display()), ef("abs.nam"));
+        files.insert("aaaaaaaaaaaaaaa\u{e9}bbb_x".to_string(), ef("..\\..\\up.nam"));
+        files.insert("00000000000000ff_x".to_string(), ef("CON"));
+        let embedded = |k: &str| Some(format!("{EMBED_PREFIX}{k}"));
+        let mut setlist = TonexSetlist { name: "Evil".into(), slots: vec![TonexPreset::default(); 4] };
+        setlist.slots[0].capture_path = embedded("../../../.._x");
+        setlist.slots[0].cab1_ir_path = embedded(&format!("{}_x", dir.join("abs").display()));
+        setlist.slots[1].capture_path = embedded("aaaaaaaaaaaaaaa\u{e9}bbb_x");
+        setlist.slots[1].cab2_ir_path = embedded("00000000000000ff_x");
+        // Outside paths, kept as they were before: a local file, a network share, a relative path.
+        setlist.slots[2].capture_path = Some(dir.join("secret.txt").to_string_lossy().into_owned());
+        setlist.slots[2].nam2_capture_path = Some(r"\\attacker\share\x.nam".into());
+        setlist.slots[2].cab1_ir_path = Some("../../x.wav".into());
+        setlist.slots[3].capture_path = embedded("not_in_the_bundle");
+        let bundle = TonexBundle {
+            format: BUNDLE_FORMAT.into(),
+            version: BUNDLE_VERSION,
+            payload: BundlePayload::Setlist { setlist },
+            files,
+        };
+        let file = dir.join("evil.txsetlist");
+        std::fs::write(&file, serde_json::to_string(&bundle).unwrap()).unwrap();
+
+        let (payload, _) = import_bundle_into(&file, &out).unwrap();
+        let BundlePayload::Setlist { setlist } = payload else { panic!("not a setlist bundle") };
+        let home = out.join(format!("{:016x}", fnv1a_64(evil)));
+        let mut landed = Vec::new();
+        for p in &setlist.slots {
+            for path in [&p.capture_path, &p.nam2_capture_path, &p.cab1_ir_path, &p.cab2_ir_path].into_iter().flatten() {
+                let path = PathBuf::from(path);
+                assert_eq!(path.parent(), Some(home.as_path()), "{} left the import folder", path.display());
+                landed.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        landed.sort();
+        assert_eq!(landed, [".._.._up.nam", ".zshenv", "_CON", "abs.nam"]);
+        assert!(setlist.slots[2].capture_path.is_none() && setlist.slots[2].nam2_capture_path.is_none());
+        assert!(setlist.slots[2].cab1_ir_path.is_none() && setlist.slots[3].capture_path.is_none());
+        // Nothing was written anywhere but `out`.
+        let mut written: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        written.sort();
+        assert_eq!(written, ["evil.txsetlist", "imported"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy already in the import folder is reused only if it holds the same bytes.
+    #[test]
+    fn a_planted_copy_with_other_bytes_is_replaced() {
+        let out = scratch("planted");
+        let dst = out.join(format!("{:016x}", fnv1a_64(NAM))).join("Clean.nam");
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::write(&dst, b"{\"weights\": [666]}").unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("k".to_string(), EmbeddedFile { filename: "Clean.nam".into(), data_b64: b64_encode(NAM) });
+        let mut p = Some(format!("{EMBED_PREFIX}k"));
+        unpack_path(&mut p, &files, &out);
+        assert_eq!(p.as_deref().map(PathBuf::from), Some(dst.clone()));
+        assert_eq!(std::fs::read(&dst).unwrap(), NAM);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Export embeds captures and IRs only, by their content, and leaves no local path in the
+    /// bundle for anything else.
+    #[test]
+    fn export_embeds_only_captures_and_irs_and_drops_other_paths() {
+        let dir = scratch("export");
+        let write = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            Some(p.to_string_lossy().into_owned())
+        };
+        let mut namb = b"BMAN".to_vec();
+        namb.resize(64, 0);
+        let preset = TonexPreset {
+            capture_path: write("Plexi.nam", NAM),
+            nam2_capture_path: write("Plexi.namb", &namb),
+            cab1_ir_path: write("V30.wav", WAV),
+            // Named like an IR, but a key file: not embedded, path gone.
+            cab2_ir_path: write("id_ed25519.wav", b"-----BEGIN OPENSSH PRIVATE KEY-----"),
+            ..TonexPreset::default()
+        };
+        let mut files = BTreeMap::new();
+        let mut p = preset.clone();
+        embed_preset_assets(&mut p, &mut files);
+        assert_eq!(files.len(), 3);
+        assert!([&p.capture_path, &p.nam2_capture_path, &p.cab1_ir_path].iter().all(|x| x.as_deref().is_some_and(|s| s.starts_with(EMBED_PREFIX))));
+        assert_eq!(p.cab2_ir_path, None);
+        // A folder, a missing file and a JSON that isn't a capture are left out too.
+        for bad in [Some(dir.to_string_lossy().into_owned()), Some(dir.join("gone.nam").to_string_lossy().into_owned()), write("settings.json", b"{\"token\": \"x\"}")] {
+            let mut q = bad;
+            embed_path(&mut q, &mut files);
+            assert_eq!(q, None);
+        }
+        assert_eq!(files.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

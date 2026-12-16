@@ -38,6 +38,12 @@ pub fn fast_tanh(x: f32) -> f32 {
 /// 2^p, ~0.003 cent error over the whole range.
 #[inline(always)]
 pub fn fast_exp2(p: f32) -> f32 {
+    if !(p > -126.0) {
+        return 0.0;
+    }
+    if p >= 123.0 {
+        return f32::from_bits(250u32 << 23);
+    }
     let mut ip = p as i32;
     if p < ip as f32 {
         ip -= 1;
@@ -57,6 +63,9 @@ pub fn fast_exp2(p: f32) -> f32 {
 /// log2(x) for x > 0, ~1e-4 error. x <= 0 or denormal returns about -127.
 #[inline(always)]
 pub fn fast_log2(x: f32) -> f32 {
+    if !(x > 0.0) {
+        return -127.0;
+    }
     let u = x.to_bits();
     let e = (((u >> 23) & 0xFF) as i32 - 127) as f32;
     let m = f32::from_bits((u & 0x007F_FFFF) | 0x3F80_0000);

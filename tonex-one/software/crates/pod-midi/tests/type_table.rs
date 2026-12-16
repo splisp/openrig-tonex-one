@@ -17,8 +17,8 @@ use pod_midi::tonex_models::{CAT_AMP, CAT_CAB, CATALOG_IDS};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-/// Highest effect category byte (FXCAT_FEEDBACK).
-const FX_CATS: u8 = 14;
+/// Highest effect category byte (FXCAT_EXT).
+const FX_CATS: u8 = 15;
 /// Amp and cab model bytes 0..=16.
 const AMP_CAB_MODELS: u8 = 17;
 
@@ -99,7 +99,7 @@ fn header() -> String {
          #define TT_EQ_PANELS 7u\n\n\
          typedef struct {\n    uint8_t p[4];  /* default knobs */\n    uint8_t flags; /* TT_* */\n    uint8_t eq;    /* EQ panel */\n} tt_info_t;\n\n",
     );
-    let _ = writeln!(s, "/* [category FXCAT_GATE..FXCAT_FEEDBACK][sub-model 0..7]; row 0 is unused. */");
+    let _ = writeln!(s, "/* [category FXCAT_GATE..FXCAT_EXT][sub-model 0..7]; row 0 is unused. */");
     let _ = writeln!(s, "TT_RO static const tt_info_t TT_FX[{}][8] = {{", FX_CATS + 1);
     for cat in 0..=FX_CATS {
         let _ = writeln!(s, "    {{ /* {cat} */");

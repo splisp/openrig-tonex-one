@@ -140,6 +140,8 @@ pub enum TempoDiv {
     Eighth,
     TripletEighth,
     Half,
+    /// A sixteenth note (#36). Appended last so saved values keep their meaning.
+    Sixteenth,
 }
 
 /// Reference to an external audio asset loaded into a block (NAM capture or Cab IR).

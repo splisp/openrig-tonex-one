@@ -1,9 +1,11 @@
 #ifndef TONEX_DSP_H
 #define TONEX_DSP_H
 
+#include "pool_keep.h"
 #include <stdint.h>
 #include "cold.h"
 #include "fx.h"
+#include "dyneq.h"
 #include "amp_sim.h"
 #include "cab_ir.h"
 
@@ -25,6 +27,43 @@ typedef struct {
     uint8_t hi_cc; /* 127 = off */
     uint8_t reserved;
 } eq_cut_cfg_t;
+
+/* Per-block NAM metadata calibration & 3-mode output (FW v1.3.62):
+ * Separates capture metadata gain compensation from manual Input Gain (p[0]) and Block Level (p[1]). */
+#define NAM_CAL_MAGIC      0x4Eu /* 'N' */
+#define NAM_CAL_WIRE_LEN   9u    /* flags + 4 x (hi7, lo7) encoded as db10 + NAM_CAL_DB10_MAX */
+#define NAM_CAL_DB10_MAX   240   /* +/-24.0 dB in 0.1 dB steps */
+#define NAM_OUT_RAW        0u
+#define NAM_OUT_NORMALIZED 1u
+#define NAM_OUT_CALIBRATED 2u
+
+typedef struct {
+    uint8_t magic;       /* NAM_CAL_MAGIC when valid */
+    uint8_t flags;       /* bit0: nam1 in_cal_on, bit1: nam2 in_cal_on,
+                          * bits2..3: nam1 out_mode (0..2), bits4..5: nam2 out_mode (0..2) */
+    int16_t in_db10[2];  /* NAM 1/2 input calibration delta in 0.1 dB (-240..+240) */
+    int16_t out_db10[2]; /* NAM 1/2 output compensation delta in 0.1 dB (-240..+240) */
+} __attribute__((packed)) nam_cal_cfg_t; /* 10 bytes */
+
+/* Per-slot extra EQ Low/High Cut records (FW v1.3.62): up to 3 additional EQ blocks beyond
+ * primary FX_EQ (which stays in EQ_CUT_SLOTS + FX_TONE_SLOTS for full backwards compatibility). */
+#define EQ_CUT_EXT_MAGIC    0x45u /* 'E' */
+#define EQ_CUT_EXT_MAX      3u
+#define EQ_CUT_EXT_WIRE_LEN (EQ_CUT_EXT_MAX * 4u) /* 3 x { blk|0x7F, lo_cc, hi_cc, slopes } = 12 B */
+#define EQ_CUT_EXT_EMPTY    0x0Fu
+
+typedef struct {
+    uint8_t sidx_slopes; /* bits0..3: slot index 0..9 (0x0F=empty), bits4..5: lo_sl, bits6..7: hi_sl */
+    uint8_t lo_cc;       /* 0 = off */
+    uint8_t hi_cc;       /* 127 = off */
+} __attribute__((packed)) eq_cut_entry_t; /* 3 bytes */
+
+typedef struct {
+    uint8_t        magic;    /* EQ_CUT_EXT_MAGIC when valid */
+    uint8_t        reserved;
+    eq_cut_entry_t e[EQ_CUT_EXT_MAX];
+    uint8_t        pad;
+} __attribute__((packed)) eq_cut_ext_t; /* 12 bytes */
 
 /* Per-preset knob assignments: Bass, Mid, Treble, and the Main knob on both the Main and ALT
  * layers can each control a block setting instead of their built-in job (Main: Bass / Mid /
@@ -158,6 +197,9 @@ typedef struct {
     fx_tone_cfg_t fx_tone;          /* active preset's Delay/Reverb cuts + Kill Dry + Gate Sidechain */
     mtap_cfg_t    mtap;             /* active preset's 4-Tap per-tap settings (v1.3.46) */
     tempo_cfg_t   tempo;            /* active preset's tempo sync (v1.3.52) */
+    dyneq_cfg_t   dyneq;            /* active preset's Dynamic EQ 4-band config (v1.3.61) */
+    nam_cal_cfg_t nam_cal;          /* active preset's per-block NAM metadata calibration (v1.3.62) */
+    eq_cut_ext_t  eq_cut_ext;       /* active preset's extra per-EQ-slot HP/LP cuts (v1.3.62) */
     uint16_t      bpm_x10;          /* the pedal's tempo, BPM x 10 (Global, kept in flash; v1.3.52) */
     fx_block_t    fx[FX_NUM_BLOCKS];
     uint32_t   last_block_cycles;
@@ -166,6 +208,8 @@ typedef struct {
     float      out_peak;        /* 0.0 .. 1.0 decaying peak meter */
     uint32_t   usb_rx_frames;
     uint32_t   usb_rx_peak16;
+    uint8_t    pedal_lock;      /* v1.3.70: 0 off, 1 knobs + ALT do nothing, 2 also the footswitch (CC 44, persisted) */
+    uint8_t    rev_ext;         /* v1.3.71: active preset's reverb extras (REV_EXT_*: Shimmer Plate interval) */
 } dsp_state_t;
 
 void dsp_init(void);
@@ -252,15 +296,17 @@ void dsp_set_split_cfg(const split_cfg_t *cfg, const uint8_t lanes[FX_NUM_BLOCKS
 /* Live Cab Dual-Mic & Position config (unit: 0=CAB1, 1=CAB2) */
 void dsp_set_cab_mic(int unit, const cab_mic_cfg_t *cfg);
 
-/* Overwrites slot `slot`'s records (preset, EQ cuts, knobs, EQ) in `sector0`, a copy of the 4 KB
- * pool sector at 0x20248000, with the copies saved in flash (pool image at QSPI `flash_pool_off`).
- * The display name stays the one in RAM: a name is stored when it is set, it is not an edit. */
-COLD_TEXT int dsp_restore_saved_slot_records(uint8_t *sector0, uint32_t flash_pool_off, int slot);
+/* The pool bytes of slot `slot`'s saved preset, pool-relative (pool_keep.h): all its records
+ * except the display name (a name is stored when it is set, it is not an edit), and the capture
+ * and IR pool entries its saved record in flash (pool image at QSPI `flash_pool_off`) plays.
+ * Returns the number of ranges written to `out` (at most POOL_KEEP_MAX_RANGES), -1 if flash
+ * couldn't be read. */
+COLD_TEXT int dsp_saved_slot_ranges(int slot, uint32_t flash_pool_off, pool_range_t *out);
 
 /* Set a slot's (0..15) or the live preset's (0x7F; also stored in the active slot, like EQ) EQ cuts. */
-void dsp_set_eq_cut(int slot_or_live, uint8_t lo_cc, uint8_t hi_cc);
+COLD_TEXT void dsp_set_eq_cut(int slot_or_live, uint8_t lo_cc, uint8_t hi_cc);
 /* Set a slot's (0..15) or the live preset's (-1) Delay/Reverb cuts + Kill Dry + Gate Sidechain. */
-void dsp_set_fx_tone(int slot_or_live, const fx_tone_cfg_t *cfg);
+COLD_TEXT void dsp_set_fx_tone(int slot_or_live, const fx_tone_cfg_t *cfg);
 COLD_TEXT void dsp_set_mtap(int slot_or_live, uint8_t unit, const mtap_unit_t *u);
 COLD_TEXT void dsp_get_mtap(int slot_or_live, mtap_cfg_t *out);
 /* Tempo (v1.3.52). Division of `block` in slot 0..15 or the live preset (any other value). */
@@ -318,6 +364,25 @@ void dsp_take_block_peaks(float blk_pk_out[FX_NUM_BLOCKS]);
 /* Global Output Limiter (v1.3.60, #46): configure and read/reset min gain (1.0 = no reduction). */
 COLD_TEXT void dsp_set_out_limiter(uint8_t en, uint8_t ceil_cc);
 COLD_TEXT float dsp_take_out_lim_min_g(void);
+
+/* Dynamic EQ per-preset config & live per-band gain meters (v1.3.61, #33). */
+/* Dynamic EQ: `blk` = an FX_* block (its own setting, v1.3.73, #79), or -1 = the preset's setting
+ * (set: every block gets it, as editors before v1.3.73 expect). */
+COLD_TEXT void dsp_set_dyneq(int slot_or_live, int blk, const dyneq_cfg_t *c);
+COLD_TEXT void dsp_get_dyneq(int slot_or_live, int blk, dyneq_cfg_t *out);
+COLD_TEXT int  dsp_block_is_dyneq(const dsp_state_t *st, uint8_t blk);
+COLD_TEXT void dsp_apply_dyneq(void);          /* the engine plays the live preset's settings */
+COLD_TEXT void dsp_dyneq_save(int slot);       /* dsp_save_params_to_slot */
+COLD_TEXT void dsp_take_dyneq_meters(uint8_t out[DYNEQ_BANDS]);
+COLD_TEXT void dsp_take_dyneq_block_meters(uint8_t out[FX_ASSIGNABLE_SLOTS * DYNEQ_BANDS]);
+
+/* Per-block NAM metadata calibration & per-slot extra EQ HP/LP cuts (v1.3.62). */
+COLD_TEXT void dsp_set_nam_cal(int slot_or_live, const nam_cal_cfg_t *c);
+COLD_TEXT void dsp_get_nam_cal(int slot_or_live, nam_cal_cfg_t *out);
+COLD_TEXT void dsp_set_eq_cut_block(int slot_or_live, uint8_t blk, uint8_t lo_cc, uint8_t hi_cc, uint8_t slopes);
+COLD_TEXT void dsp_get_eq_cut_ext(int slot_or_live, eq_cut_ext_t *out);
+/* Reverb extras (v1.3.71): `bits` = REV_EXT_* bits (0..15) for a slot, or the live preset (-1). */
+COLD_TEXT void dsp_set_rev_ext(int slot_or_live, uint8_t bits);
 
 /* Per-slot asset readback (v1.3.60, #45): kind 0=NAM1, 1=NAM2, 2=CAB1 IR, 3=CAB2 IR. */
 COLD_TEXT int dsp_get_slot_asset_info(int slot, uint8_t kind, uint8_t *flags_out,

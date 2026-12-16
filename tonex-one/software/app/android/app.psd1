@@ -2,9 +2,9 @@
 # Paths are relative to tonex-one/software/app/.
 @{
     Name           = "OpenRig for ToneX One"
-    # dist/android/OpenRig-for-ToneX-One-v<version>-android.<N>.apk (core's updater looks for it on GitHub).
+    # dist/OpenRig-for-ToneX-One-v<version>.apk, next to the .exe (core's updater looks for it on GitHub).
     DistName       = "OpenRig-for-ToneX-One"
-    DistFolder     = "android"
+    DistFolder     = "."
     Package        = "com.askit.openrig"
     Crate          = "tonex-one-software"
     LibName        = "tonex_one_software"

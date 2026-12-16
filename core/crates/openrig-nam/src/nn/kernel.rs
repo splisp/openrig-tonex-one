@@ -15,6 +15,37 @@ pub(crate) fn mac<const O: usize>(acc: &mut [f32; O], wt: &[f32], x: &[f32]) {
     }
 }
 
+/// 4-frame register-tiled `acc_k += W x_k` (`k = 0..4`): loads each weight vector `w` once
+/// and accumulates across 4 frames simultaneously (4x less weight memory bandwidth and breaks
+/// FMA latency chains on narrow widths).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mac4<const O: usize>(
+    a0: &mut [f32; O],
+    a1: &mut [f32; O],
+    a2: &mut [f32; O],
+    a3: &mut [f32; O],
+    wt: &[f32],
+    x0: &[f32],
+    x1: &[f32],
+    x2: &[f32],
+    x3: &[f32],
+) {
+    let w_chunks = wt.as_chunks::<O>().0;
+    let n = w_chunks.len().min(x0.len()).min(x1.len()).min(x2.len()).min(x3.len());
+    for j in 0..n {
+        let w = &w_chunks[j];
+        let (v0, v1, v2, v3) = (x0[j], x1[j], x2[j], x3[j]);
+        for o in 0..O {
+            let wo = w[o];
+            a0[o] += wo * v0;
+            a1[o] += wo * v1;
+            a2[o] += wo * v2;
+            a3[o] += wo * v3;
+        }
+    }
+}
+
 /// [`mac`] for any width (`acc.len()` outputs).
 #[inline(always)]
 pub(crate) fn mac_dyn(acc: &mut [f32], wt: &[f32], x: &[f32]) {
@@ -55,12 +86,24 @@ macro_rules! by_width {
                 const $O: usize = 8;
                 $fixed
             }
+            10 => {
+                const $O: usize = 10;
+                $fixed
+            }
             12 => {
                 const $O: usize = 12;
                 $fixed
             }
+            14 => {
+                const $O: usize = 14;
+                $fixed
+            }
             16 => {
                 const $O: usize = 16;
+                $fixed
+            }
+            20 => {
+                const $O: usize = 20;
                 $fixed
             }
             24 => {
@@ -69,6 +112,14 @@ macro_rules! by_width {
             }
             32 => {
                 const $O: usize = 32;
+                $fixed
+            }
+            48 => {
+                const $O: usize = 48;
+                $fixed
+            }
+            64 => {
+                const $O: usize = 64;
                 $fixed
             }
             _ => $dynamic,

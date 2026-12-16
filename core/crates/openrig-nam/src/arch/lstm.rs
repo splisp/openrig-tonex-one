@@ -10,13 +10,16 @@ use serde_json::Value;
 use crate::arch::Dsp;
 use crate::error::Result;
 use crate::json::{positive_field, positive_or, usize_field};
-use crate::nn::activation::sigmoid;
+use crate::nn::activation::{sigmoid, tanh};
+use crate::nn::kernel::{by_width, mac, mac_dyn};
 use crate::weights::WeightReader;
 
 struct Cell {
     input: usize,
     hidden: usize,
-    w: Vec<f32>,
+    /// Transposed input-major gate matrix `(I + H, 4H)` so `gates = b + W * xh` streams `xh[j]`
+    /// across contiguous output accumulators without horizontal FP reduction dependencies.
+    wt: Vec<f32>,
     b: Vec<f32>,
     h0: Vec<f32>,
     c0: Vec<f32>,
@@ -28,20 +31,29 @@ struct Cell {
 
 impl Cell {
     fn load(input: usize, hidden: usize, r: &mut WeightReader) -> Result<Cell> {
-        let w = r.take(4 * hidden * (input + hidden))?.to_vec();
-        let b = r.take(4 * hidden)?.to_vec();
+        let cols = input + hidden;
+        let rows = 4 * hidden;
+        let w_src = r.take(rows * cols)?;
+        let mut wt = vec![0.0; cols * rows];
+        for row in 0..rows {
+            let src_row = &w_src[row * cols..(row + 1) * cols];
+            for col in 0..cols {
+                wt[col * rows + row] = src_row[col];
+            }
+        }
+        let b = r.take(rows)?.to_vec();
         let h0 = r.take(hidden)?.to_vec();
         let c0 = r.take(hidden)?.to_vec();
         let mut cell = Cell {
             input,
             hidden,
-            w,
+            wt,
             b,
             h0,
             c0,
-            xh: vec![0.0; input + hidden],
+            xh: vec![0.0; cols],
             c: vec![0.0; hidden],
-            gates: vec![0.0; 4 * hidden],
+            gates: vec![0.0; rows],
         };
         cell.clear();
         Ok(cell)
@@ -60,16 +72,27 @@ impl Cell {
     fn step(&mut self, x: &[f32]) {
         let (i_n, h) = (self.input, self.hidden);
         self.xh[..i_n].copy_from_slice(x);
-        let cols = i_n + h;
-        for ((g, row), b) in self.gates.iter_mut().zip(self.w.chunks_exact(cols)).zip(&self.b) {
-            *g = b + row.iter().zip(&self.xh).map(|(w, x)| w * x).sum::<f32>();
-        }
+        let rows = 4 * h;
+        by_width!(
+            rows,
+            O => {
+                let mut acc: [f32; O] = self.b[..O].try_into().expect("bias has O entries");
+                mac::<O>(&mut acc, &self.wt, &self.xh);
+                self.gates[..O].copy_from_slice(&acc);
+            },
+            {
+                self.gates.copy_from_slice(&self.b);
+                mac_dyn(&mut self.gates, &self.wt, &self.xh);
+            }
+        );
         let (gi, rest) = self.gates.split_at(h);
         let (gf, rest) = rest.split_at(h);
         let (gg, go) = rest.split_at(h);
+        let h_out = &mut self.xh[i_n..i_n + h];
         for k in 0..h {
-            self.c[k] = sigmoid(gf[k]) * self.c[k] + sigmoid(gi[k]) * gg[k].tanh();
-            self.xh[i_n + k] = sigmoid(go[k]) * self.c[k].tanh();
+            let c_new = sigmoid(gf[k]) * self.c[k] + sigmoid(gi[k]) * tanh(gg[k]);
+            self.c[k] = c_new;
+            h_out[k] = sigmoid(go[k]) * tanh(c_new);
         }
     }
 }

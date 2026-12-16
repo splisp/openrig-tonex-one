@@ -123,28 +123,59 @@ impl Activation {
 
     /// Applies the activation in place to a frame-major buffer with `rows` channels per frame.
     pub fn apply(&self, data: &mut [f32], rows: usize) {
-        // The match is hoisted out of the loops so each arm compiles to a tight loop.
+        // The match is hoisted out of the loops so each arm compiles to a tight, auto-vectorised loop.
         match self {
             Activation::Tanh => data.iter_mut().for_each(|x| *x = tanh(*x)),
             Activation::FastTanh => data.iter_mut().for_each(|x| *x = fast_tanh(*x)),
+            Activation::Sigmoid => data.iter_mut().for_each(|x| *x = sigmoid(*x)),
+            Activation::SiLU => data.iter_mut().for_each(|x| *x *= sigmoid(*x)),
             Activation::ReLU => data.iter_mut().for_each(|x| *x = relu(*x)),
             Activation::LeakyReLU(s) => {
                 let s = *s;
                 data.iter_mut().for_each(|x| *x = leaky(*x, s))
             }
-            Activation::PReLU(_) => {
-                for col in data.chunks_exact_mut(rows) {
-                    for (c, x) in col.iter_mut().enumerate() {
-                        *x = self.eval(*x, c);
+            Activation::HardTanh => data.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
+            Activation::HardSwish => {
+                data.iter_mut().for_each(|x| *x = *x * ((*x + 3.0).clamp(0.0, 6.0) * (1.0 / 6.0)))
+            }
+            Activation::Softsign => data.iter_mut().for_each(|x| *x /= 1.0 + x.abs()),
+            Activation::PReLU(slopes) => {
+                let n = slopes.len();
+                if n == 1 {
+                    let s = slopes[0];
+                    data.iter_mut().for_each(|x| *x = leaky(*x, s));
+                } else if n == rows {
+                    for col in data.chunks_exact_mut(rows) {
+                        for (x, &s) in col.iter_mut().zip(slopes.iter()) {
+                            *x = leaky(*x, s);
+                        }
+                    }
+                } else {
+                    for col in data.chunks_exact_mut(rows) {
+                        for (c, x) in col.iter_mut().enumerate() {
+                            *x = leaky(*x, slopes[c % n]);
+                        }
                     }
                 }
             }
-            _ => data.iter_mut().for_each(|x| *x = self.eval(*x, 0)),
+            Activation::LeakyHardTanh { min_val, max_val, min_slope, max_slope } => {
+                let (lo, hi, ms, xs) = (*min_val, *max_val, *min_slope, *max_slope);
+                data.iter_mut().for_each(|x| {
+                    let v = *x;
+                    *x = if v < lo {
+                        (v - lo) * ms + lo
+                    } else if v > hi {
+                        (v - hi) * xs + hi
+                    } else {
+                        v
+                    };
+                });
+            }
         }
     }
 }
 
-#[inline]
+#[inline(always)]
 fn relu(x: f32) -> f32 {
     if x > 0.0 {
         x
@@ -153,7 +184,7 @@ fn relu(x: f32) -> f32 {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn leaky(x: f32, slope: f32) -> f32 {
     if x > 0.0 {
         x
@@ -162,9 +193,18 @@ fn leaky(x: f32, slope: f32) -> f32 {
     }
 }
 
-#[inline]
+/// Branch-free vectorisable `1 / (1 + exp(-x))` (|error| < 3e-7 across all finite f32).
+#[inline(always)]
 pub(crate) fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+    let clamped = (-x).clamp(-18.0, 18.0);
+    let s = 1.0 / (1.0 + exp(clamped));
+    if x > 18.0 {
+        1.0
+    } else if x < -18.0 {
+        0.0
+    } else {
+        s
+    }
 }
 
 /// `tanh` to within a few float ulps (|error| < 3e-7), written without branches or libm
@@ -257,15 +297,46 @@ mod tests {
     #[test]
     fn vectorisable_tanh_is_accurate() {
         let mut worst = 0.0f64;
-        for i in -2_000_000..=2_000_000 {
+        // Full 4M sweep in release; in debug, sweep 200k points across -20..20 plus dense
+        // sampling around the 0.0625 Taylor handoff and 9.0 saturation boundary.
+        let step: i32 = if cfg!(debug_assertions) { 20 } else { 1 };
+        let mut i = -2_000_000i32;
+        while i <= 2_000_000 {
             let x = i as f32 * 1e-5; // -20 .. 20
             let err = (tanh(x) as f64 - (x as f64).tanh()).abs();
             worst = worst.max(err);
+            i += step;
+        }
+        for &(center, half) in &[(0.0625f32, 200i32), (-0.0625, 200), (9.0, 200), (-9.0, 200)] {
+            for d in -half..=half {
+                let x = center + d as f32 * 1e-5;
+                let err = (tanh(x) as f64 - (x as f64).tanh()).abs();
+                worst = worst.max(err);
+            }
         }
         assert!(worst < 3e-7, "max error {worst}");
         assert_eq!(tanh(0.0), 0.0);
         assert_eq!(tanh(50.0), 1.0);
         assert_eq!(tanh(-50.0), -1.0);
         assert!(tanh(f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn vectorisable_sigmoid_is_accurate() {
+        let mut worst = 0.0f64;
+        let step: i32 = if cfg!(debug_assertions) { 20 } else { 1 };
+        let mut i = -2_000_000i32;
+        while i <= 2_000_000 {
+            let x = i as f32 * 1e-5;
+            let exact = 1.0 / (1.0 + (-(x as f64)).exp());
+            let err = (sigmoid(x) as f64 - exact).abs();
+            worst = worst.max(err);
+            i += step;
+        }
+        assert!(worst < 3e-7, "max sigmoid error {worst}");
+        assert!((sigmoid(0.0) - 0.5).abs() < 1e-7);
+        assert_eq!(sigmoid(50.0), 1.0);
+        assert_eq!(sigmoid(-50.0), 0.0);
+        assert!(sigmoid(f32::NAN).is_nan());
     }
 }

@@ -174,12 +174,13 @@ pub fn encode_many<'a>(messages: impl IntoIterator<Item = (u16, &'a [u8])>, payl
             continue;
         }
         let ts = ts & 0x1FFF;
+        let hdr = header(ts);
         if msg[0] == 0xF0 {
             // F0 and the data fill packets; F7 needs a timestamp byte of its own.
             let mut rest = &msg[..msg.len() - usize::from(msg.last() == Some(&0xF7))];
-            if cur.is_empty() || cur.len() + 2 > payload {
+            if cur.is_empty() || cur[0] != hdr || cur.len() + 2 > payload {
                 flush(&mut packets, &mut cur);
-                cur.push(header(ts));
+                cur.push(hdr);
             }
             cur.push(ts_low(ts));
             loop {
@@ -190,18 +191,18 @@ pub fn encode_many<'a>(messages: impl IntoIterator<Item = (u16, &'a [u8])>, payl
                     break;
                 }
                 flush(&mut packets, &mut cur);
-                cur.push(header(ts));
+                cur.push(hdr);
             }
             if cur.len() + 2 > payload {
                 flush(&mut packets, &mut cur);
-                cur.push(header(ts));
+                cur.push(hdr);
             }
             cur.extend_from_slice(&[ts_low(ts), 0xF7]);
             continue;
         }
-        if cur.is_empty() || cur.len() + 1 + msg.len() > payload {
+        if cur.is_empty() || cur[0] != hdr || cur.len() + 1 + msg.len() > payload {
             flush(&mut packets, &mut cur);
-            cur.push(header(ts));
+            cur.push(hdr);
         }
         cur.push(ts_low(ts));
         cur.extend_from_slice(msg);

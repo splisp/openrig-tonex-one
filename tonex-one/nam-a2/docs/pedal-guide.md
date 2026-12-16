@@ -102,6 +102,19 @@ Block colours: **yellow** amp, drive, Boost / Fuzz, Acoustic Sim · **blue** cab
 
 (Before firmware v1.3.1, holding ALT for 1.2 s toggled A/B ⇄ Stomp and couldn't get back to Extended Cycle.)
 
+**Pedal Lock (v1.3.70).** For a pedal you play only over MIDI, its own controls can be locked, so a
+knob brushed with a foot or a cable changes nothing. Two levels: **Knobs & ALT** (the footswitch
+still plays) and **Everything** (the footswitch too). Set it in OpenRig (the footswitch row:
+**Pedal Lock**), or from a MIDI controller: right-click the row in OpenRig to map a CC to it, or
+send parameter 44 (0–42 off, 43–85 Knobs & ALT, 86–127 Everything). While locked:
+- a touched control does nothing and the four lights blink red;
+- MIDI, the pedal's MIDI mappings and OpenRig still change everything;
+- **to unlock on the pedal, hold ALT for 3 seconds**: the lights blink green. A knob only takes over
+  again once you turn it, so unlocking doesn't jump to where the knobs happen to sit.
+
+The pedal keeps the lock across power cycles (OpenRig shows what the pedal reports and never sends
+an old value back when it connects). A firmware test running from RAM can't save it.
+
 Knobs on each layer (OpenRig's defaults):
 
 | Knob | Main layer | ALT layer |
@@ -131,6 +144,7 @@ With auto-save on, edits made on the pedal are saved to the preset by themselves
 - **On / off on the pedal: tap ALT 5 times quickly.** A green light runs Treble → Mid → Bass five times for on (counterclockwise, unlocking), a red one Bass → Mid → Treble for off (clockwise, locking). Also the **Auto-save** switch in OpenRig's toolbar. Off by default; the setting survives power-off.
 - **While OpenRig is connected, OpenRig does the saving** (Save and Reset work as usual) and the pedal doesn't auto-save. When OpenRig next connects, it reads back every preset the pedal saved on its own, even after power-off, and says which. A controller's **Save preset** button pressed on the pedal is taken in the same way.
 - **v1.3.30:** live changes to a multi-band EQ (the knobs on it included), the EQ cuts and the delay / reverb wet cuts behave like every other unsaved edit: with auto-save off, switching presets brings back the saved values (they used to stick to the preset until power-off). Loading a capture into the current preset keeps its other unsaved edits without saving them (v1.3.28).
+- **v1.3.72: a capture or IR loaded into the current preset is an unsaved edit too.** Saving any preset (in OpenRig, a name change, auto-save, a controller's Save preset button) keeps the saved version of every other preset with unsaved edits: its capture and IR, 4-Tap, tempo sync, Dynamic EQ, NAM calibration, cuts and reverb extras are no longer saved along by accident. OpenRig keeps unsaved edits on the computer too, so closing it, unplugging or powering off the pedal doesn't lose them: the next time the pedal plays that preset with OpenRig connected, OpenRig sends them again and shows the preset as unsaved.
 - A firmware test loaded into RAM (OpenRig's Step 1) never writes the pedal's memory, so auto-save is off there (OpenRig's Auto-save button says so and how to get it: install with Step 3, or go back to the installed OpenRig).
 
 ## Lights
@@ -205,23 +219,25 @@ OpenRig says so when a preset is at a limit, and changes nothing. A third delay,
 - **v1.3.46: 4-Tap delay** with its own time, level, pan and feedback on every tap, set in OpenRig (a timeline of the four taps; Sync or Free). Saved with the preset.
 - **v1.3.46: Boost / Fuzz**: an RC Booster style clean boost (gain, bass, treble) and a Fuzz Face style fuzz in germanium and silicon (fuzz, bias, volume, and Input, which cleans up like a guitar's volume knob).
 - **v1.3.46: Feedbacker**: amp-style feedback that blooms out of a held note, at the fundamental, an octave, an octave and a fifth or two octaves, by itself (Auto) or while a mapped button is held (Hold), with level, onset, sensitivity and drift.
+- **v1.3.71: Shimmer Plate reverb** (reverb type 7): a plate whose tail climbs, each pass round the tank adding a copy at the preset's **Interval**: +1 octave, +5th, +1 octave & +5th, or -1 octave (set in OpenRig, saved with the preset). The Shimmer knob sets how much each pass adds. Firmware older than v1.3.71 plays it as Hall. (#63)
+- **v1.3.73: every Dynamic EQ block has its own settings.** Two Dynamic EQ blocks in one preset each keep their own four bands, say one tightening the low end before the amp and another taming harsh highs after the cab. A block keeps its settings when you move it in the chain, or switch it to another effect and back. Presets saved before start with every block on the preset's one setting; firmware older than v1.3.73 plays the first Dynamic EQ block's settings on all of them. In OpenRig, a graph shows what the bands do: the curve below the thresholds, the curve playing right now and, shaded, how far each band can move; drag a band's point to set its frequency and gain, scroll on it for its width. (#79, #33)
 - **Acoustic Sim v2** (v1.3.19, installed from v1.3.24): Dreadnought, Jumbo, Parlor, Nylon, 12-String Dread, 12-String Jumbo; Body, Tone, Piezo (blends the octave and unison strings on the 12-strings), Level ±12 dB.
 
 ## Outputs: what the computer records and what you hear (v1.3.51)
 
 The pedal sends its sound two ways: over **USB to the computer** (what a DAW records; on Windows the "ToneX One Line Out" device) and to the **headphones / line out** jack. From v1.3.51 each one has its own setting, in OpenRig's OUTPUT card under **Pedal outputs**:
-- **Stereo amp:** your full rig, amp and effects, on both sides (the default for both).
-- **L amp · R dry:** left your rig, right the clean guitar (DI). On USB it records both at once, to re-amp or use plugins later.
+- **Stereo wet:** your full rig (amp, cab and effects) on both sides (the default for both). *Wet* is your rig, *dry* is the clean guitar (DI).
+- **L wet · R dry:** left your rig, right the clean guitar (DI). On USB it records both at once, to re-amp or use plugins later.
 - **Stereo dry:** the clean guitar on both sides. On USB it feeds amp plugins in the DAW.
 - **None:** silence on that output.
 
-**Global or Per preset.** Each output is set per row to **Global** or **Per preset**. All presets on Global share one value: change it on any of them and every Global preset follows, at once, and the pedal keeps it through power-off. A preset on **Per preset** keeps its own choice, which starts from what was playing when you switched it; it's part of the preset, so save the preset to keep it. Switching a preset back to Global makes it play the shared value again. Preset changes from the footswitch, a MIDI controller or OpenRig all follow the setting, and a change fades over about 5 ms, so it doesn't click.
+**Global or Per preset.** Under each output's modes, **Apply USB routing** / **Apply headphones routing** sets it to **Global** or **Per preset**. All presets on Global share one value: change it on any of them and every Global preset follows, at once, and the pedal keeps it through power-off. A preset on **Per preset** keeps its own choice, which starts from what was playing when you switched it; it's part of the preset, so save the preset to keep it. Switching a preset back to Global makes it play the shared value again. Preset changes from the footswitch, a MIDI controller or OpenRig all follow the setting, and a change fades over about 5 ms, so it doesn't click.
 
 **Hear the computer on the headphones.** **Mix in computer playback** (on by default, under the Headphones row) adds what the computer plays (the DAW, plugins, backing tracks) to the headphones / line out. It's one setting for the whole pedal. While USB re-amp is on, the computer's sound goes into the amp instead and isn't mixed in.
 
 **Direct monitoring off (monitor through your plugins):** set **Headphones / line out** to **None** and leave **Mix in computer playback** on. You then hear only what the computer plays back, your plugins included, while **USB to computer** still sends the guitar (Stereo dry for amp plugins). Listening through the computer adds its round trip: about 50 ms measured on Windows, nearly all of it in the computer's USB audio driver (at most about 8 ms is in the pedal).
 
-**Your presets sound as before.** Presets made before v1.3.51 load unchanged: stereo-wet presets start on Global (Stereo amp), and wet-left / dry-right presets keep that on both outputs as their own setting. The choices live in each preset's existing output byte, so the preset layout is unchanged. OpenRig greys the rows out with older firmware and says which version to install. For controller builders: SysEx SET_PARAM 37 (USB mode), 38 (Headphones mode), 39 / 40 (their Per preset flags) and 41 (playback mix); see `docs/sysex-protocol.md`.
+**Your presets sound as before.** Presets made before v1.3.51 load unchanged: stereo-wet presets start on Global (Stereo wet), and wet-left / dry-right presets keep that on both outputs as their own setting. The choices live in each preset's existing output byte, so the preset layout is unchanged. OpenRig greys the rows out with older firmware and says which version to install. For controller builders: SysEx SET_PARAM 37 (USB mode), 38 (Headphones mode), 39 / 40 (their Per preset flags) and 41 (playback mix); see `docs/sysex-protocol.md`.
 
 ## MIDI mappings on the pedal
 
@@ -312,6 +328,27 @@ The stomp switch's **GPIO_AD_B0_04** line is also the MIMXRT1061 **BOOT_MODE0** 
 - A firmware test loaded into RAM (OpenRig's Step 1, or developer tests) **v1.3.35:** reads the saved bank from flash, read-only: the 16 presets, footswitch mode, cycle list, MIDI mappings, Stomp Locks, the 3-second hold choice, input trim and headphone boost. It never writes flash (auto-save stays off). Before v1.3.35 it started with built-in defaults. **v1.3.41:** OpenRig's Firmware window, Step 1, shows "Back to the installed OpenRig" (or "... stock ToneX firmware") while a firmware runs from RAM, which restarts the pedal into what is installed; with older RAM firmware, unplug and replug. The next normal power-up also brings the installed firmware back.
 - **v1.3.41: going back without unplugging.** While OpenRig runs from RAM, the Firmware window's Step 1 has **Back to the installed OpenRig** (or **Back to the stock ToneX firmware**): the pedal leaves RAM and restarts with the firmware in its memory, exactly as a replug would. It writes nothing. Older RAM firmware: unplug and plug back in (the window says so).
 - **Firmware v1.2.15:** MIDI mappings (and, v1.3.0, their LED colours) are saved on their own, without saving presets. Before that, a newly learned mapping was kept only until power-off unless a preset was saved.
+
+### Step 2: the stock backup (v1.3.70, #31)
+
+Step 2 reads the pedal's whole flash (16 MB) and saves it on the computer, so Restore can put the
+stock ToneX firmware back. It only reads; nothing on the pedal changes.
+
+- **How it checks:** the pedal reads the chip once and keeps a CRC-32 of every 4 KB sector (the
+  check pass). It then sends each sector from two more reads that must agree with each other and
+  with the check pass. OpenRig checks each 512-byte piece's CRC on arrival and, at the end, every
+  sector of the saved image against the check pass. A piece lost or damaged on the USB cable is
+  simply asked for again.
+- **Weak bits:** some pedals have a few flash cells that read differently from one read to the
+  next, always in the same spot. Where the reads disagree, the pedal reads that 512-byte piece 17
+  times and each bit takes the majority, and reports every bit that wavered. Such a backup is saved
+  but **waits for your OK**: Step 2 lists the bits (address, what was saved, how many of 17 reads
+  gave 1) with **Keep backup** and **Discard**. Restore and Install ignore it until you keep it.
+  Before v1.3.70 these pedals failed Step 2 every time ("hash the chip twice, must match").
+- **Speed** (measured on a 16 MB pedal): about **1 min 20 s**, was about 5 min (check pass ~18 s,
+  download ~63 s at ~260 KB/s). Erased parts of the chip travel as one byte per piece.
+- **Older firmware** (before v1.3.70) answers that it doesn't know the command, and OpenRig uses the
+  old way: hash the chip twice, download, compare SHA-256 (about 5 min).
 
 ### SDRAM code (v1.3.24+)
 

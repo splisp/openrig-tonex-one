@@ -19,7 +19,7 @@ pub mod http;
 pub mod key;
 pub mod oauth;
 
-pub use api::{Client, Model, Page, Provenance, Tone, TokenStore};
+pub use api::{Client, Gear, Model, Page, Provenance, Search, Sort, Tone, TokenStore};
 pub use app::AppInfo;
 pub use crypto::Vault;
 pub use key::KeyError;
