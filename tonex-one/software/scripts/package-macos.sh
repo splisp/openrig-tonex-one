@@ -39,7 +39,8 @@ fi
 
 product="OpenRig for ToneX One"
 stem="OpenRig-for-ToneX-One-v$version-macOS"
-exe=tonex-one-software
+exe=tonex-one-software   # the executable inside the .app (Info.plist CFBundleExecutable)
+bin=openrig-tonex-one     # what cargo builds (#71)
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
 release_path_remap "$workspace"
@@ -58,8 +59,8 @@ rm -rf "$work"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 lipo -create -output "$app/Contents/MacOS/$exe" \
-    "target/aarch64-apple-darwin/release/$exe" \
-    "target/x86_64-apple-darwin/release/$exe"
+    "target/aarch64-apple-darwin/release/$bin" \
+    "target/x86_64-apple-darwin/release/$bin"
 assert_no_local_paths "$workspace" "$app/Contents/MacOS/$exe"
 
 # Guard against issue #5: empty client_id when a key was supposed to be baked in.

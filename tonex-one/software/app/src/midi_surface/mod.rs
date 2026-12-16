@@ -53,12 +53,25 @@ pub struct MenuEntry {
     pub selected: bool,
 }
 
+/// One detected host MIDI input port shown in the MIDI menu's device ignore checklist (#37).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortChoice {
+    pub name: String,
+    pub active: bool,
+    pub ignored: bool,
+    pub is_bluetooth: bool,
+}
+
 /// What the MIDI menu's own section draws ([`crate::views::controllers_menu`]).
 pub struct ControllersMenu<'a> {
     /// Only listed when there is more than one map to pick from.
     pub entries: Vec<MenuEntry>,
     /// The map shown is the pedal's (the pedal's memory and limits apply to it).
     pub pedal_map_shown: bool,
+    /// Detected non-pedal MIDI inputs on this computer/device (check/uncheck to ignore).
+    pub ports: Vec<PortChoice>,
+    /// Remembered ignored ports that are currently unplugged.
+    pub ignored_unplugged: Vec<String>,
     pub bluetooth: Option<&'a openrig_midi::bluetooth::Bluetooth>,
 }
 
@@ -76,6 +89,8 @@ pub struct MidiSurface {
     bluetooth: Option<BluetoothControllers>,
     /// Every input present, as last listed.
     ports: Vec<DeviceId>,
+    /// Exact OS MIDI input port names the user chose to ignore (persisted across restarts, #37).
+    ignored_ports: Vec<String>,
     /// The wired controller picked (port name), open or opening.
     wired_pick: Option<String>,
     /// The pick made from the very first port list: its connection is no news.
@@ -136,11 +151,13 @@ impl MidiSurface {
     fn open_in(data_dir: &Path) -> MidiSurface {
         let last = last_controller(data_dir);
         let pedal = ControllerMap::offline(data_dir, last.as_deref().unwrap_or(NO_CONTROLLER_YET));
+        let ignored_ports = openrig_core::midi_ports::load_ignored_ports(&data_dir.join("midi"));
         MidiSurface {
             data_dir: data_dir.to_path_buf(),
             service: None,
             bluetooth: None,
             ports: Vec::new(),
+            ignored_ports,
             wired_pick: None,
             quiet_pick: None,
             quiet_unplug: false,
@@ -248,7 +265,58 @@ impl MidiSurface {
                 entries.push(MenuEntry { selected: shown == self.shown, shown, name: w.map.name.clone(), detail: "Bluetooth · runs in OpenRig".into() });
             }
         }
-        ControllersMenu { entries, pedal_map_shown: self.shows_pedal_map(), bluetooth: self.bluetooth.as_ref().and_then(BluetoothControllers::handle) }
+        let mut ports = Vec::new();
+        for p in &self.ports {
+            let name = p.name();
+            if !port_pick::is_controller_port(name) {
+                continue;
+            }
+            if ports.iter().any(|existing: &PortChoice| existing.name == name) {
+                continue;
+            }
+            let is_bluetooth = self.is_bluetooth_port(p);
+            let ignored = self.ignored_ports.iter().any(|ig| ig == name);
+            let active = !ignored
+                && (self.wired.as_ref().is_some_and(|w| w.name() == name)
+                    || self.wireless.iter().any(|w| w.device.name() == name));
+            ports.push(PortChoice {
+                name: name.to_string(),
+                active,
+                ignored,
+                is_bluetooth,
+            });
+        }
+        let ignored_unplugged = self
+            .ignored_ports
+            .iter()
+            .filter(|ig| !ports.iter().any(|p| &p.name == *ig))
+            .cloned()
+            .collect();
+        ControllersMenu {
+            entries,
+            pedal_map_shown: self.shows_pedal_map(),
+            ports,
+            ignored_unplugged,
+            bluetooth: self.bluetooth.as_ref().and_then(BluetoothControllers::handle),
+        }
+    }
+
+    /// Ignores or re-enables a host MIDI controller port, persists the choice in
+    /// `midi/controller_selection.json`, and immediately re-applies the port filter (#37).
+    pub fn set_port_ignored(&mut self, port_name: &str, ignored: bool) {
+        if openrig_core::midi_ports::set_ignored(&mut self.ignored_ports, port_name, ignored) {
+            openrig_core::midi_ports::save_ignored_ports(&self.data_dir.join("midi"), &self.ignored_ports);
+            self.repick();
+        }
+    }
+
+    /// Re-enables all previously ignored host MIDI controller ports (#37).
+    pub fn clear_ignored_ports(&mut self) {
+        if !self.ignored_ports.is_empty() {
+            self.ignored_ports.clear();
+            openrig_core::midi_ports::save_ignored_ports(&self.data_dir.join("midi"), &self.ignored_ports);
+            self.repick();
+        }
     }
 
     /// Starts Bluetooth (the user opened its section of the MIDI menu).
@@ -345,8 +413,8 @@ impl MidiSurface {
     /// Picks the wired controller from the ports present and gives the service its filter.
     fn repick(&mut self) {
         let ports: Vec<(&str, bool)> = self.ports.iter().map(|p| (p.name(), self.is_bluetooth_port(p))).collect();
-        let pick = port_pick::pick_wired(&ports, self.wired_pick.as_deref());
-        let filter = port_pick::filter_for(pick.as_deref(), &ports);
+        let pick = port_pick::pick_wired_ignoring(&ports, self.wired_pick.as_deref(), &self.ignored_ports);
+        let filter = port_pick::filter_for_ignoring(pick.as_deref(), &ports, &self.ignored_ports);
         if pick != self.wired_pick {
             self.retry_at = None;
         }

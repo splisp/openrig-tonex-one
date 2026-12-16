@@ -7,13 +7,16 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
 struct RingInner<T> {
     buf: Box<[UnsafeCell<T>]>,
     mask: usize,
-    /// Monotonically increasing write index (owned by Producer).
-    write_pos: AtomicUsize,
-    /// Monotonically increasing read index (owned by Consumer).
-    read_pos: AtomicUsize,
+    /// Monotonically increasing write index (owned by Producer, isolated on its own cache line).
+    write_pos: CachePadded<AtomicUsize>,
+    /// Monotonically increasing read index (owned by Consumer, isolated on its own cache line).
+    read_pos: CachePadded<AtomicUsize>,
 }
 
 // SAFETY: `RingInner` enforces strict SPSC disjoint ownership of slots via `write_pos` / `read_pos`
@@ -41,8 +44,8 @@ pub fn spsc_ring<T: Copy + Default + Send>(min_capacity: usize) -> (RingProducer
     let inner = Arc::new(RingInner {
         buf: v.into_boxed_slice(),
         mask: cap - 1,
-        write_pos: AtomicUsize::new(0),
-        read_pos: AtomicUsize::new(0),
+        write_pos: CachePadded(AtomicUsize::new(0)),
+        read_pos: CachePadded(AtomicUsize::new(0)),
     });
     (
         RingProducer {
@@ -60,8 +63,8 @@ impl<T: Copy + Send> RingProducer<T> {
 
     #[inline]
     pub fn len(&self) -> usize {
-        let w = self.inner.write_pos.load(Ordering::Relaxed);
-        let r = self.inner.read_pos.load(Ordering::Acquire);
+        let w = self.inner.write_pos.0.load(Ordering::Relaxed);
+        let r = self.inner.read_pos.0.load(Ordering::Acquire);
         w.wrapping_sub(r)
     }
 
@@ -72,26 +75,62 @@ impl<T: Copy + Send> RingProducer<T> {
 
     /// Pushes as many items from `src` as fit without blocking. Returns count pushed.
     pub fn push_slice(&mut self, src: &[T]) -> usize {
-        let w = self.inner.write_pos.load(Ordering::Relaxed);
-        let r = self.inner.read_pos.load(Ordering::Acquire);
+        let w = self.inner.write_pos.0.load(Ordering::Relaxed);
+        let r = self.inner.read_pos.0.load(Ordering::Acquire);
         let cap = self.capacity();
         let free = cap.saturating_sub(w.wrapping_sub(r));
         let n = src.len().min(free);
         if n == 0 {
             return 0;
         }
-        let mask = self.inner.mask;
-        for (i, &item) in src[..n].iter().enumerate() {
-            let slot = (w.wrapping_add(i)) & mask;
-            // SAFETY: slot is strictly within `[w, r + cap)`, exclusively owned by producer.
-            unsafe {
-                *self.inner.buf[slot].get() = item;
+        let start = w & self.inner.mask;
+        let first = n.min(cap - start);
+        let base = self.inner.buf.as_ptr() as *mut T;
+        // SAFETY: `[w, w + n)` is strictly within `[w, r + cap)`, exclusively owned by producer,
+        // and `UnsafeCell<T>` is `#[repr(transparent)]` over `T`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), base.add(start), first);
+            let second = n - first;
+            if second > 0 {
+                std::ptr::copy_nonoverlapping(src.as_ptr().add(first), base, second);
             }
         }
         self.inner
             .write_pos
+            .0
             .store(w.wrapping_add(n), Ordering::Release);
         n
+    }
+}
+
+/// Batched single-acquire / single-release reader for audio-block loops.
+pub struct RingBatch<'a, T: Copy + Send> {
+    inner: &'a RingInner<T>,
+    r: usize,
+    w: usize,
+    start_r: usize,
+}
+
+impl<T: Copy + Send> RingBatch<'_, T> {
+    #[inline(always)]
+    pub fn pop(&mut self) -> Option<T> {
+        if self.r == self.w {
+            return None;
+        }
+        let slot = self.r & self.inner.mask;
+        // SAFETY: slot is strictly within `[start_r, w)`, exclusively owned by consumer.
+        let val = unsafe { *self.inner.buf[slot].get() };
+        self.r = self.r.wrapping_add(1);
+        Some(val)
+    }
+}
+
+impl<T: Copy + Send> Drop for RingBatch<'_, T> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.r != self.start_r {
+            self.inner.read_pos.0.store(self.r, Ordering::Release);
+        }
     }
 }
 
@@ -104,8 +143,8 @@ impl<T: Copy + Send> RingConsumer<T> {
     /// Number of frames currently buffered and ready to read.
     #[inline]
     pub fn len(&self) -> usize {
-        let w = self.inner.write_pos.load(Ordering::Acquire);
-        let r = self.inner.read_pos.load(Ordering::Relaxed);
+        let w = self.inner.write_pos.0.load(Ordering::Acquire);
+        let r = self.inner.read_pos.0.load(Ordering::Relaxed);
         w.wrapping_sub(r)
     }
 
@@ -114,11 +153,24 @@ impl<T: Copy + Send> RingConsumer<T> {
         self.len() == 0
     }
 
+    /// Starts a batched read that performs one `Acquire` load up front and one `Release` store on drop.
+    #[inline]
+    pub fn batch(&mut self) -> RingBatch<'_, T> {
+        let r = self.inner.read_pos.0.load(Ordering::Relaxed);
+        let w = self.inner.write_pos.0.load(Ordering::Acquire);
+        RingBatch {
+            inner: &self.inner,
+            r,
+            w,
+            start_r: r,
+        }
+    }
+
     /// Pops one item if available.
     #[inline]
     pub fn pop(&mut self) -> Option<T> {
-        let r = self.inner.read_pos.load(Ordering::Relaxed);
-        let w = self.inner.write_pos.load(Ordering::Acquire);
+        let r = self.inner.read_pos.0.load(Ordering::Relaxed);
+        let w = self.inner.write_pos.0.load(Ordering::Acquire);
         if r == w {
             return None;
         }
@@ -127,38 +179,47 @@ impl<T: Copy + Send> RingConsumer<T> {
         let val = unsafe { *self.inner.buf[slot].get() };
         self.inner
             .read_pos
+            .0
             .store(r.wrapping_add(1), Ordering::Release);
         Some(val)
     }
 
     /// Pops up to `dst.len()` items into `dst`. Returns count popped.
     pub fn pop_slice(&mut self, dst: &mut [T]) -> usize {
-        let r = self.inner.read_pos.load(Ordering::Relaxed);
-        let w = self.inner.write_pos.load(Ordering::Acquire);
+        let r = self.inner.read_pos.0.load(Ordering::Relaxed);
+        let w = self.inner.write_pos.0.load(Ordering::Acquire);
         let avail = w.wrapping_sub(r);
         let n = dst.len().min(avail);
         if n == 0 {
             return 0;
         }
-        let mask = self.inner.mask;
-        for (i, out) in dst[..n].iter_mut().enumerate() {
-            let slot = (r.wrapping_add(i)) & mask;
-            // SAFETY: slot is strictly within `[r, w)`, exclusively owned by consumer.
-            *out = unsafe { *self.inner.buf[slot].get() };
+        let cap = self.capacity();
+        let start = r & self.inner.mask;
+        let first = n.min(cap - start);
+        let base = self.inner.buf.as_ptr() as *const T;
+        // SAFETY: `[r, r + n)` is strictly within `[r, w)`, exclusively owned by consumer.
+        unsafe {
+            std::ptr::copy_nonoverlapping(base.add(start), dst.as_mut_ptr(), first);
+            let second = n - first;
+            if second > 0 {
+                std::ptr::copy_nonoverlapping(base, dst.as_mut_ptr().add(first), second);
+            }
         }
         self.inner
             .read_pos
+            .0
             .store(r.wrapping_add(n), Ordering::Release);
         n
     }
 
     /// Drops up to `count` oldest frames (used only for extreme overrun recovery).
     pub fn skip(&mut self, count: usize) -> usize {
-        let r = self.inner.read_pos.load(Ordering::Relaxed);
-        let w = self.inner.write_pos.load(Ordering::Acquire);
+        let r = self.inner.read_pos.0.load(Ordering::Relaxed);
+        let w = self.inner.write_pos.0.load(Ordering::Acquire);
         let n = count.min(w.wrapping_sub(r));
         self.inner
             .read_pos
+            .0
             .store(r.wrapping_add(n), Ordering::Release);
         n
     }

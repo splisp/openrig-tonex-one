@@ -126,6 +126,8 @@ pub fn factory_presets(block: usize) -> &'static [FactoryFxPreset] {
             FactoryFxPreset { name: "Short Bright Plate",       model: 5, p: [36, 18, 40, 110] },
             FactoryFxPreset { name: "Endless Cloud",            model: 6, p: [90, 50, 60, 127] },
             FactoryFxPreset { name: "Frozen Cloud Pad",         model: 6, p: [127, 40, 74, 127] },
+            FactoryFxPreset { name: "Heavenly Shimmer Plate",   model: 7, p: [100, 36, 52, 84] },
+            FactoryFxPreset { name: "Shimmer Swell",            model: 7, p: [127, 30, 60, 104] },
         ],
         FX_CAB1 | FX_CAB2 => &[
             FactoryFxPreset { name: "Mesa Boogie 4x12 (Celestion V30)",        model: 1,  p: [42, 92, 64, 0] },

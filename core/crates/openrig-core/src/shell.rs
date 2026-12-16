@@ -621,6 +621,8 @@ struct OpenRigHost<R: RigModule> {
     ctx: egui::Context,
     /// Screenshot runs only (`OPENRIG_SHOT_PNG`).
     shot: Option<crate::shot::ShotCapture>,
+    /// The tap or click that closes a context menu from outside does nothing else (#41).
+    menu_guard: crate::menu_guard::OutsideTapGuard,
 }
 
 impl<R: RigModule> OpenRigHost<R> {
@@ -645,12 +647,16 @@ impl<R: RigModule> OpenRigHost<R> {
         }
         let shot = if shell.demo_mode { crate::shot::ShotCapture::from_env(shot_size) } else { None };
         shell.capturing = shot.is_some();
-        Self { shell, rig, ctx: cc.egui_ctx.clone(), shot }
+        Self { shell, rig, ctx: cc.egui_ctx.clone(), shot, menu_guard: Default::default() }
     }
 
-    /// Android's Back: the top core modal, else the app, else to the background (never finish).
+    /// Android's Back: an open menu or dropdown (#41), else the top core modal, else the app, else
+    /// to the background (never finish).
     #[cfg(target_os = "android")]
     fn handle_back(&mut self, ctx: &egui::Context) {
+        if crate::menu_guard::close_menu_on_back(ctx) {
+            return;
+        }
         if !self.shell.close_top_modal() && !self.rig.on_back(ctx, &mut self.shell) {
             crate::android::back::to_background();
         }
@@ -677,10 +683,12 @@ impl<R: RigModule> eframe::App for OpenRigHost<R> {
             .show_modals_with(ctx, |shell| self.rig.before_app_update(shell));
     }
 
-    /// Android: egui's screen is the part the system bars and cutout leave free.
-    #[cfg(target_os = "android")]
+    /// A tap or click that closes a context menu from outside does nothing else (#41). Android:
+    /// egui's screen is the part the system bars and cutout leave free.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
         crate::android::insets::apply(ctx, raw_input);
+        self.menu_guard.filter(ctx, raw_input);
     }
 
     /// Android: the area under the system bars shows the app's background.

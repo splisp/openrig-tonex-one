@@ -193,9 +193,10 @@ impl AdaptiveResampler {
         let step = self.nominal_ratio * (1.0 + self.current_skew);
 
         let mut underran_this_block = false;
+        let mut batch = ring.batch();
         for frame in out.iter_mut() {
             while self.frac >= 1.0 {
-                if let Some(next) = ring.pop() {
+                if let Some(next) = batch.pop() {
                     self.shift_in(next);
                     self.frac -= 1.0;
                 } else {
@@ -222,6 +223,7 @@ impl AdaptiveResampler {
                 self.frac += step;
             }
         }
+        drop(batch);
 
         if underran_this_block {
             xruns += 1;

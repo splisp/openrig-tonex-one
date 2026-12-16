@@ -1,12 +1,13 @@
 //! Stereo Reverb (`fx_process_reverb_trails`): parallel damped combs into all-passes.
 //! p0 = Decay (comb feedback, shown as the RT60 it gives), p1 = Damping (the combs' low-pass,
 //! shown as its cut-off), p2 = Mix (the reverb's level; the dry guitar stays at full level),
-//! p3 = Stereo Width (Shimmer: the octave-up amount). Studio Plate and Cloud are another circuit,
-//! a figure-of-eight tank (`rev_plate_block`, `fx_plate.c`): Decay and Damping are the tank's
-//! own, shown as plain amounts.
+//! p3 = Stereo Width (Shimmer: the octave-up amount). Studio Plate, Cloud and Shimmer Plate are
+//! another circuit, a figure-of-eight tank (`rev_plate_block`, `fx_plate.c`): Decay and Damping
+//! are the tank's own, shown as plain amounts. Shimmer Plate's p3 is how much of the tank's
+//! feedback is pitch-shifted, by the interval the preset keeps in `ToneCfg::rev_ext`.
 
 use super::*;
-use crate::catalog::{Extras, Fallback, Family, ModelSpec};
+use crate::catalog::{Extras, Fallback, Family, ModelSpec, UiExtra};
 
 /// RT60 of combs averaging `len` samples with feedback `fb_min + p0 * fb_span / 127`.
 const fn decay(len: f32, fb_min: f32, fb_span: f32) -> ParamSpec {
@@ -24,6 +25,7 @@ const MIX: ParamSpec = p("Mix", "Mix", pct(0.0, 78.0));
 const WIDTH: ParamSpec = p("Stereo Width", "Width", pct(50.0, 50.0));
 
 const EXTRAS: Extras = Extras { wet_cuts: true, ..Extras::NONE };
+const SHIMMER_EXTRAS: Extras = Extras { wet_cuts: true, ui: &[UiExtra::ShimmerInterval], ..Extras::NONE };
 
 const fn reverb(sub: u8, id: &'static str, name: &'static str, short: &'static str, blurb: &'static str, params: [ParamSpec; 4]) -> ModelSpec {
     ModelSpec::new(Family::Reverb, sub, id, name, short, blurb, params).extras(EXTRAS)
@@ -34,7 +36,7 @@ const fn reverb(sub: u8, id: &'static str, name: &'static str, short: &'static s
 const TANK_DECAY: ParamSpec = knob("Decay", "Decay");
 const TANK_DAMPING: ParamSpec = knob("Damping", "Damp");
 
-const MODELS: [ModelSpec; 7] = [
+const MODELS: [ModelSpec; 8] = [
     reverb(0, "reverb.hall", "Hall", "Hall Reverb", "Big, wide concert hall with a long smooth tail.", [decay(1343.5, 0.55, 0.39), damping(0.12), MIX, WIDTH])
         .defaults([62, 54, 34, 96])
         .presets(&[preset("Lush Concert Hall", [74, 48, 42, 98])]),
@@ -79,6 +81,18 @@ const MODELS: [ModelSpec; 7] = [
     .circuit(1)
     .defaults([90, 50, 60, 127])
     .presets(&[preset("Endless Cloud", [90, 50, 60, 127])]),
+    reverb(
+        7,
+        "reverb.shimmer_plate",
+        "Shimmer Plate",
+        "Shimmer Plate",
+        "A Cloud-sized plate whose tail climbs an octave or a fifth on every pass (or falls an octave): pick the interval below.",
+        [TANK_DECAY, TANK_DAMPING, MIX, knob("Shimmer", "Shimmer")],
+    )
+    .circuit(1)
+    .extras(SHIMMER_EXTRAS)
+    .defaults([100, 36, 52, 84])
+    .presets(&[preset("Heavenly Shimmer Plate", [100, 36, 52, 84]), preset("Shimmer Swell", [127, 30, 60, 104])]),
 ];
 
 pub(super) const FAMILY: FamilySpec =

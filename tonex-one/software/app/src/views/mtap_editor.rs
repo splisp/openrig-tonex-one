@@ -75,6 +75,14 @@ pub fn show(ui: &mut egui::Ui, tonex: &TonexManager, blk: usize, time_ms: f32, o
             unit.set_free(free, time_ms);
         }
         ui.add_space(8.0);
+        if ui
+            .small_button("Dual Delay (2-Tap)")
+            .on_hover_text("2 active stereo taps (75% L, 100% R); taps 3 & 4 muted for lower CPU")
+            .clicked()
+        {
+            out.push(Intent::Tonex(TonexIntent::SetMtap(with_unit(tonex, block, Some(TonexMtapUnit::dual_delay(block))))));
+            return;
+        }
         if own.is_some() {
             if ui.small_button("Original taps").on_hover_text("Back to the original 25 / 50 / 75 / 100 % taps").clicked() {
                 out.push(Intent::Tonex(TonexIntent::SetMtap(with_unit(tonex, block, None))));

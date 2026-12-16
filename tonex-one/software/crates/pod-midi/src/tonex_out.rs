@@ -52,17 +52,18 @@ impl OutMode {
     }
     pub fn label(self) -> &'static str {
         match self {
-            OutMode::StereoAmp => "Stereo amp",
-            OutMode::AmpLeftDryRight => "L amp · R dry",
+            // Wet = your rig (amp, cab, effects); dry = the clean guitar (DI). Gear Forum, v1.5.12.
+            OutMode::StereoAmp => "Stereo wet",
+            OutMode::AmpLeftDryRight => "L wet · R dry",
             OutMode::StereoDry => "Stereo dry",
             OutMode::Off => "None",
         }
     }
     pub fn hint(self, out: Output) -> &'static str {
         match (self, out) {
-            (OutMode::StereoAmp, _) => "Your full rig, amp and effects, on both sides",
-            (OutMode::AmpLeftDryRight, Output::Usb) => "Left: your rig. Right: the clean guitar (DI), to re-amp or use plugins later",
-            (OutMode::AmpLeftDryRight, Output::Headphones) => "Left: your rig. Right: the clean guitar (DI)",
+            (OutMode::StereoAmp, _) => "Wet: your full rig (amp, cab and effects) on both sides",
+            (OutMode::AmpLeftDryRight, Output::Usb) => "Left: your rig (wet). Right: the clean guitar (DI, dry), to re-amp or use plugins later",
+            (OutMode::AmpLeftDryRight, Output::Headphones) => "Left: your rig (wet). Right: the clean guitar (DI, dry)",
             (OutMode::StereoDry, Output::Usb) => "The clean guitar (DI) on both sides, for amp plugins in your DAW",
             (OutMode::StereoDry, Output::Headphones) => "The clean guitar (DI) on both sides",
             (OutMode::Off, Output::Usb) => "Nothing from the pedal goes to the computer",

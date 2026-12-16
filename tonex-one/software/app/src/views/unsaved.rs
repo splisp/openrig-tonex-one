@@ -9,7 +9,7 @@ use super::knob_menu;
 use crate::tonex::{TonexManager, UnsavedChanges};
 use eframe::egui;
 use openrig_core::rig::NodeId;
-use pod_midi::tonex::{fx_effective_block, CC_BASS, CC_GAIN, CC_MID, CC_TREBLE, CC_VOLUME, FX_CAB1, FX_CAB2, FX_EQ, FX_NAM1, FX_NUM_BLOCKS};
+use pod_midi::tonex::{fx_effective_block, CC_BASS, CC_GAIN, CC_MID, CC_TREBLE, CC_VOLUME, FX_CAB1, FX_CAB2, FX_EQ, FX_NAM1, FX_NAM2, FX_NUM_BLOCKS};
 use std::sync::Arc;
 
 fn published_id() -> egui::Id {
@@ -116,12 +116,20 @@ pub fn node_changes(ctx: &egui::Context, tonex: &TonexManager, node: NodeId) -> 
             if (b == FX_CAB1 && c.cab_mics[0]) || (b == FX_CAB2 && c.cab_mics[1]) {
                 out.push("Mic setup".to_string());
             }
+            if (b == FX_NAM1 && c.nam_cal[0]) || (b == FX_NAM2 && c.nam_cal[1]) {
+                out.push("Calibration".to_string());
+            }
             let eff = fx_effective_block(b, tonex.fx[b].model);
-            if c.eq_ext && eff == FX_EQ {
+            if c.eq_ext && b == FX_EQ && eff == FX_EQ {
                 out.push("EQ bands".to_string());
             }
+            if c.eq_cut_ext[b] && b != FX_EQ && eff == FX_EQ {
+                out.push("EQ cuts".to_string());
+            }
             if let Some(saved) = &c.fx_tone {
-                out.extend(crate::tonex::fx_tone_changes(eff, saved, &tonex.fx_tone).into_iter().map(String::from));
+                if eff != FX_EQ || b == FX_EQ {
+                    out.extend(crate::tonex::fx_tone_changes(eff, saved, &tonex.fx_tone).into_iter().map(String::from));
+                }
             }
             if c.mtap[b] {
                 out.push("Taps".to_string());

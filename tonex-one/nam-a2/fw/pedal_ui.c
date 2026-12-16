@@ -44,6 +44,101 @@ static uint32_t         g_cue_ticks;
  *   - Idle:   1.2% threshold prevents ADC jitter from overriding presets/MIDI
  *   - Active: 0.25% precision for 600 ms while turning so fine slow sweeps feel silky-smooth
  *   - Ends:   ALWAYS snaps cleanly to exact 0.000 (dead mute!) or 1.000 even on ultra-slow turns! */
+/* Pedal Lock (v1.3.70, chadt927): with the lock on, the knobs and ALT do nothing, and at level 2
+ * the footswitch neither, for a pedal run from MIDI. Set by OpenRig or CC 44; on the pedal, hold ALT
+ * 3 s to unlock. A locked control that is touched blinks the four lights red (holding ALT keeps
+ * them blinking until it unlocks); unlocking blinks them green. */
+#define LOCK_UNLOCK_TICKS 300u
+#define LOCK_CUE_TICKS    48u
+#define LOCK_TOUCH        0.03f
+static uint8_t          g_lock_was;       /* pedal_lock as last seen */
+static uint16_t         g_lock_alt_ticks; /* ALT held while locked */
+static uint8_t          g_lock_alt_wait;  /* ALT is ignored until released (it just unlocked) */
+static int              g_lock_stomp_prev;
+static uint8_t          g_lock_cue;       /* ticks left of the blink */
+static uint8_t          g_lock_cue_green; /* 1 = unlocked (green), 0 = locked (red) */
+static board_controls_t g_lock_ref;       /* knob positions last time a touch was shown */
+
+COLD_TEXT static void lock_cue(uint8_t green) {
+    if (g_lock_cue_green != green) g_lock_cue = 0u;
+    if (g_lock_cue < LOCK_CUE_TICKS / 2u) g_lock_cue = LOCK_CUE_TICKS;
+    g_lock_cue_green = green;
+}
+
+COLD_TEXT static int lock_touched(float cur, float *ref) {
+    float d = cur - *ref;
+    if (d < 0.0f) d = -d;
+    if (d <= LOCK_TOUCH) return 0;
+    *ref = cur;
+    return 1;
+}
+
+static int knob_moved(float cur, float *prev, uint8_t *active_ticks);
+
+/* What the rest of the tick sees of `cur`: with the lock on, the knobs stay where they were, ALT is
+ * never pressed and (level 2) neither is the footswitch. Also the unlock gesture, and a clean
+ * hand-over whenever the lock changes (nothing held then acts when it is let go). SDRAM code: only
+ * called while a lock is or was on, and only SDRAM code sets one (CC 44, the saved settings). */
+COLD_TEXT static void pedal_lock_filter(dsp_state_t *st, const board_controls_t *cur, board_controls_t *eff) {
+    *eff = *cur;
+    uint8_t lock = st->pedal_lock;
+    if (lock != g_lock_was) {
+        if (lock && !g_lock_was) {
+            g_lock_ref = *cur;
+            g_lock_alt_ticks = 0u;
+            g_alt_long_fired = 1;          /* an ALT press now isn't a tap when let go */
+        }
+        if (!lock && g_lock_was) {
+            g_prev_ctrl.bass = cur->bass;   /* knobs act from where they are now */
+            g_prev_ctrl.mid = cur->mid;
+            g_prev_ctrl.treble = cur->treble;
+            g_prev_ctrl.volume = cur->volume;
+            g_knob_active[0] = g_knob_active[1] = g_knob_active[2] = g_knob_active[3] = 0u;
+            if (cur->alt_pressed) g_lock_alt_wait = 1u;
+        }
+        if ((lock >= 2u) != (g_lock_was >= 2u) && cur->stomp_pressed) {
+            g_prev_stomp = (lock < 2u);    /* a press held through the change does nothing */
+            g_stomp_mode_press = 1;
+        }
+        g_lock_stomp_prev = cur->stomp_pressed;
+        g_lock_was = lock;
+    }
+    if (g_lock_alt_wait) {
+        if (cur->alt_pressed) eff->alt_pressed = 0;
+        else g_lock_alt_wait = 0u;
+    }
+    if (!lock) return;
+
+    if (cur->alt_pressed) {
+        if (g_lock_alt_ticks < 0xFFFFu) g_lock_alt_ticks++;
+        lock_cue(0u);
+        if (g_lock_alt_ticks >= LOCK_UNLOCK_TICKS) {
+            st->pedal_lock = 0u;
+            g_lock_alt_ticks = 0u;
+            g_lock_cue = 0u;
+            lock_cue(1u);
+            g_host.send_param_report(PARAM_PEDAL_LOCK, 0u);
+            (void)g_host.persist_save_header_settings();
+        }
+    } else {
+        g_lock_alt_ticks = 0u;
+    }
+    if (lock_touched(cur->bass, &g_lock_ref.bass) | lock_touched(cur->mid, &g_lock_ref.mid) |
+        lock_touched(cur->treble, &g_lock_ref.treble) | lock_touched(cur->volume, &g_lock_ref.volume)) {
+        lock_cue(0u);
+    }
+    eff->bass = g_prev_ctrl.bass;
+    eff->mid = g_prev_ctrl.mid;
+    eff->treble = g_prev_ctrl.treble;
+    eff->volume = g_prev_ctrl.volume;
+    eff->alt_pressed = 0;
+    if (lock >= 2u) {
+        if (cur->stomp_pressed && !g_lock_stomp_prev) lock_cue(0u);
+        eff->stomp_pressed = 0;
+    }
+    g_lock_stomp_prev = cur->stomp_pressed;
+}
+
 static int knob_moved(float cur, float *prev, uint8_t *active_ticks) {
     if (*active_ticks > 0u) (*active_ticks)--;
     float th = (*active_ticks > 0u) ? 0.0025f : 0.012f;
@@ -122,6 +217,7 @@ static uint8_t pb_block_color(const dsp_state_t *st, uint8_t blk) {
     case FXCAT_ACOUSTIC: return 3u; /* Yellow */
     case FXCAT_FREEZE:   return 1u; /* Blue */
     case FXCAT_FEEDBACK: return 2u; /* Red: it howls */
+    case FXCAT_EXT:      return 6u; /* White: Dynamic EQ & extended FX */
     default:             return 6u;
     }
 }
@@ -160,6 +256,14 @@ static void run_3s_hold_action(dsp_state_t *st, int from_looper) {
 
 static void draw_cues(int skip_leds) {
     g_cue_ticks++;
+    if (g_lock_cue) {
+        g_lock_cue--;
+        if (!skip_leds) {
+            uint8_t c = ((g_lock_cue / 8u) & 1u) ? (g_lock_cue_green ? 0u /* green */ : 2u /* red */) : 7u;
+            for (int l = LED_BASS; l <= LED_ALT; l++) board_led_color_idx(l, c);
+            return;
+        }
+    }
     uint32_t gen = usb_host_midi_generation();
     if (gen != g_ready_generation) {
         g_ready_generation = gen;
@@ -344,8 +448,11 @@ static void draw_normal_leds(dsp_state_t *st, uint32_t tick_count) {
     }
 }
 
-void pedal_ui_tick(const board_controls_t *cur, uint32_t tick_count, int skip_leds) {
+void pedal_ui_tick(const board_controls_t *raw, uint32_t tick_count, int skip_leds) {
     dsp_state_t *st = dsp_state();
+    board_controls_t eff = *raw;
+    if (st->pedal_lock || g_lock_was || g_lock_alt_wait) pedal_lock_filter(st, raw, &eff);
+    const board_controls_t *cur = &eff;
 
     /* Physical ALT button */
     g_alt_held = (uint8_t)(cur->alt_pressed ? 1u : 0u);

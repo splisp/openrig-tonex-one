@@ -105,9 +105,14 @@ pub(crate) fn parse_envelope(v: &Value) -> Result<Envelope<'_>> {
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            w.as_f64()
-                .map(|x| x as f32)
-                .ok_or_else(|| invalid(format!("model.weights[{i}] is not a number")))
+            let x = w
+                .as_f64()
+                .ok_or_else(|| invalid(format!("model.weights[{i}] is not a number")))?;
+            let f = x as f32;
+            if !f.is_finite() {
+                return Err(invalid(format!("model.weights[{i}] is not finite in f32")));
+            }
+            Ok(f)
         })
         .collect::<Result<Vec<f32>>>()?;
     let sample_rate = match opt(v, "sample_rate") {

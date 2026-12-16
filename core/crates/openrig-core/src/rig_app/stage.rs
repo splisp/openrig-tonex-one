@@ -190,6 +190,7 @@ fn tempo_div_label(d: TempoDiv) -> &'static str {
         TempoDiv::Eighth => "1/8",
         TempoDiv::TripletEighth => "1/8t",
         TempoDiv::Half => "1/2",
+        TempoDiv::Sixteenth => "1/16",
     }
 }
 

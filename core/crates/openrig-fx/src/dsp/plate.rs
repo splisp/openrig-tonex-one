@@ -1,4 +1,5 @@
-//! Figure-of-eight reverb tank for Reverb models 5 (Studio Plate) and 6 (Cloud): firmware
+//! Figure-of-eight reverb tank for Reverb models 5 (Studio Plate), 6 (Cloud) and 7 (Shimmer
+//! Plate, fw v1.3.71: a pitch shifter beside each half's feedback, see [`Plate::block`]): firmware
 //! `fx_plate.c` (fw v1.3.57, 24 kHz 32-bit float tank with 2nd-order 8.5 kHz Butterworth
 //! anti-aliasing and reconstruction filters), arithmetic for arithmetic.
 //!
@@ -144,13 +145,52 @@ fn pl_len(full: u16, size: f32) -> u16 {
     if n < 2 { 2 } else { n as u16 }
 }
 
-/// Layout: Studio Plate or Cloud.
+/// Layout: Studio Plate, Cloud or Shimmer Plate (Cloud-sized).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum PlateMode {
     #[default]
     None,
     Plate,
     Cloud,
+    Shimmer,
+}
+
+/// Shimmer Plate pitch shifter: two crossfaded grains of `SHIM_GRAIN` samples in a ring.
+const SHIM_N: usize = 2048;
+const SHIM_MASK: u32 = SHIM_N as u32 - 1;
+const SHIM_GRAIN: f32 = 1536.0;
+/// One-pole high-pass, 150 Hz at 24 kHz, twice after the shifter (12 dB/oct: one stage let a
+/// -1 octave tail hold for ever on the pedal).
+const SHIM_HP: f32 = 0.9622;
+/// One-pole low-pass, ~5 kHz at 24 kHz (two in a row), before it: no octave-up aliasing.
+const SHIM_LP: f32 = 0.7300;
+/// The shifted share at Shimmer 100 %.
+const SHIM_MAX: f32 = 0.40;
+/// Pitch ratio of each half per interval (`ToneCfg::shimmer_interval`).
+const SHIM_RATIO: [[f32; 2]; 4] = [[2.0, 2.0], [1.498_307_1, 1.498_307_1], [2.0, 1.498_307_1], [0.5, 0.5]];
+
+#[inline(always)]
+fn shim_read(ring: &[f32], wr: u32, d: f32) -> f32 {
+    let di = d as u32;
+    let fr = d - di as f32;
+    let a = ring[(wr.wrapping_sub(di) & SHIM_MASK) as usize];
+    let b = ring[(wr.wrapping_sub(di + 1) & SHIM_MASK) as usize];
+    a + fr * (b - a)
+}
+
+/// Stores `x`, returns it shifted (`shim_step`): two grains half a period apart, each faded out
+/// (sin^2) where its delay jumps; their gains always sum to 1.
+#[inline(always)]
+fn shim_step(ring: &mut [f32], wr: u32, ph: &mut u32, inc: i32, x: f32) -> f32 {
+    ring[(wr & SHIM_MASK) as usize] = x;
+    let p1 = *ph;
+    let p2 = p1.wrapping_add(0x8000_0000);
+    *ph = p1.wrapping_add(inc as u32);
+    let d1 = 1.0 + p1 as f32 * (SHIM_GRAIN / 4_294_967_296.0);
+    let d2 = 1.0 + p2 as f32 * (SHIM_GRAIN / 4_294_967_296.0);
+    let s = lfo_sin_approx(p1 >> 1);
+    let w1 = s * s;
+    w1 * shim_read(ring, wr, d1) + (1.0 - w1) * shim_read(ring, wr, d2)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -194,13 +234,25 @@ struct State {
     aa_ol_z2: f32,
     aa_or_z1: f32,
     aa_or_z2: f32,
+    shim_ph: [u32; 2],
+    shim_inc: [i32; 2],
+    shim_lp: [[f32; 2]; 2],
+    shim_hx: [f32; 2],
+    shim_hy: [f32; 2],
+    shim_hx2: [f32; 2],
+    shim_hy2: [f32; 2],
+    shim_wr: u32,
+    /// The interval `shim_inc` is set for (0xFF: not yet).
+    shim_iv: u8,
     mode: PlateMode,
 }
 
-/// One figure-of-eight tank with its own 32-bit float memory (~60.4 KB).
+/// One figure-of-eight tank with its own 32-bit float memory (~60.4 KB, Shimmer Plate's two
+/// shifter rings ~16 KB more).
 pub struct Plate {
     fast: Vec<f32>,
     slow: Vec<f32>,
+    shim: Vec<f32>,
     s: State,
 }
 
@@ -215,6 +267,7 @@ impl Plate {
         Self {
             fast: vec![0.0; PLATE_FAST_SAMPLES],
             slow: vec![0.0; PLATE_SLOW_SAMPLES],
+            shim: vec![0.0; 2 * SHIM_N],
             s: State::default(),
         }
     }
@@ -226,13 +279,15 @@ impl Plate {
     pub fn reset(&mut self) {
         self.fast.fill(0.0);
         self.slow.fill(0.0);
+        self.shim.fill(0.0);
         self.s = State::default();
     }
 
     fn setup(&mut self, mode: PlateMode) {
         self.fast.fill(0.0);
         self.slow.fill(0.0);
-        let cloud = mode == PlateMode::Cloud;
+        self.shim.fill(0.0);
+        let cloud = mode != PlateMode::Plate; // Shimmer Plate: the Cloud-sized tank
         let size = if cloud { 1.0 } else { 0.72 };
         let s = &mut self.s;
         let mut off = 0u16;
@@ -267,7 +322,19 @@ impl Plate {
             s.tap_l[i] = pl_len(TAP_L[i], K_TANK * size);
             s.tap_r[i] = pl_len(TAP_R[i], K_TANK * size);
         }
-        if cloud {
+        if mode == PlateMode::Shimmer {
+            s.mod_exc = 3.0;
+            s.lfo1_inc = 53_687;
+            s.lfo3_inc = 71_583;
+            s.in_g1 = 0.78;
+            s.in_g2 = 0.68;
+            s.bw = 0.50;
+            s.dec_lo = 0.60;
+            s.dec_span = 0.385;
+            s.damp_lo = 0.10;
+            s.damp_span = 0.60;
+            s.out_g = 9.6;
+        } else if cloud {
             s.mod_exc = 6.0;
             s.lfo1_inc = 42_950;
             s.lfo3_inc = 59_056;
@@ -307,9 +374,22 @@ impl Plate {
         s.aa_ol_z2 = 0.0;
         s.aa_or_z1 = 0.0;
         s.aa_or_z2 = 0.0;
+        s.shim_ph = [0, 0x4000_0000];
+        s.shim_lp = [[0.0; 2]; 2];
+        s.shim_hx = [0.0; 2];
+        s.shim_hy = [0.0; 2];
+        s.shim_hx2 = [0.0; 2];
+        s.shim_hy2 = [0.0; 2];
+        s.shim_wr = 0;
+        s.shim_iv = 0xFF;
         s.mode = mode;
     }
 
+    /// One 48-sample block. `shimmer` (0..1, how much of the feedback is pitch-shifted) and
+    /// `interval` (`ToneCfg::shimmer_interval`) only count for the Shimmer Plate: a share of each
+    /// half's tail, low-passed, shifted and high-passed, is added to what goes round again, so the
+    /// tail climbs (or falls) by the interval as it decays.
+    #[allow(clippy::too_many_arguments)]
     pub fn block(
         &mut self,
         mode: PlateMode,
@@ -318,6 +398,8 @@ impl Plate {
         out_r: &mut [f32; 48],
         decay: f32,
         damping: f32,
+        shimmer: f32,
+        interval: u8,
     ) {
         if self.s.mode != mode {
             self.setup(mode);
@@ -325,6 +407,16 @@ impl Plate {
         let s = &mut self.s;
         let fast = &mut self.fast[..];
         let slow = &mut self.slow[..];
+        let shim = mode == PlateMode::Shimmer;
+        if shim && s.shim_iv != interval & 3 {
+            let iv = interval & 3;
+            for (inc, ratio) in s.shim_inc.iter_mut().zip(SHIM_RATIO[iv as usize]) {
+                *inc = ((1.0 - ratio) * (4_294_967_296.0 / SHIM_GRAIN)) as i32;
+            }
+            s.shim_iv = iv;
+        }
+        let amt = shimmer * SHIM_MAX;
+        let (ring_l, ring_r) = self.shim.split_at_mut(SHIM_N);
         let dec = s.dec_lo + decay * s.dec_span;
         let damp = s.damp_lo + damping * s.damp_span;
         let dd2 = (dec + 0.15).clamp(0.25, 0.5);
@@ -346,8 +438,29 @@ impl Plate {
             x = s.in_ap[2].allpass(fast, x, g2);
             x = s.in_ap[3].allpass(fast, x, g2);
 
-            let a = x + dec * tr;
-            let b = x + dec * tl;
+            let (mut fl, mut fr) = (tl, tr);
+            if shim {
+                let lp = &mut s.shim_lp;
+                lp[0][0] += SHIM_LP * (tl - lp[0][0]);
+                lp[0][1] += SHIM_LP * (lp[0][0] - lp[0][1]);
+                lp[1][0] += SHIM_LP * (tr - lp[1][0]);
+                lp[1][1] += SHIM_LP * (lp[1][0] - lp[1][1]);
+                let sl = shim_step(ring_l, s.shim_wr, &mut s.shim_ph[0], s.shim_inc[0], lp[0][1]);
+                let sr = shim_step(ring_r, s.shim_wr, &mut s.shim_ph[1], s.shim_inc[1], lp[1][1]);
+                s.shim_wr = s.shim_wr.wrapping_add(1) & SHIM_MASK;
+                s.shim_hy[0] = SHIM_HP * (s.shim_hy[0] + sl - s.shim_hx[0]);
+                s.shim_hx[0] = sl;
+                s.shim_hy[1] = SHIM_HP * (s.shim_hy[1] + sr - s.shim_hx[1]);
+                s.shim_hx[1] = sr;
+                for h in 0..2 {
+                    s.shim_hy2[h] = SHIM_HP * (s.shim_hy2[h] + s.shim_hy[h] - s.shim_hx2[h]);
+                    s.shim_hx2[h] = s.shim_hy[h];
+                }
+                fl += amt * s.shim_hy2[0];
+                fr += amt * s.shim_hy2[1];
+            }
+            let a = x + dec * fr;
+            let b = x + dec * fl;
             let a = s.ap1.allpass_mod(fast, a, -0.70, s.mod_base1 + exc * lfo_sin_approx(lfo1));
             let b = s.ap3.allpass_mod(fast, b, -0.70, s.mod_base3 + exc * lfo_sin_approx(lfo3));
             lfo1 = lfo1.wrapping_add(s.lfo1_inc);

@@ -10,7 +10,7 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.ActivityNotFoundException;
@@ -28,9 +28,9 @@ import android.os.SystemClock;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +49,13 @@ import java.util.UUID;
 public final class OpenRigBluetooth {
     /** The BLE MIDI service (MIDI over Bluetooth LE specification). */
     static final UUID MIDI_SERVICE = UUID.fromString("03B80E5A-EDE8-4B33-A751-6CE34EC4C700");
+    /** Vendor UUID advertised by M-Vave / Sinco Chocolate Plus (FootCtrlPlus) before GATT discovery (#43). */
+    private static final UUID SINCO_CTRL_SERVICE = UUID.fromString("75F2370B-B752-4C38-92F0-D9D7F4FB984B");
+    /** Substrings identifying common BLE MIDI foot controllers that omit MIDI_SERVICE from primary ADV. */
+    private static final String[] KNOWN_CTRL_NAMES = {
+        "footctrl", "chocolate", "m-vave", "mvave", "cuvave", "sinco",
+        "midi", "ampero", "airstep", "xsonic", "widi", "blueboard", "openrig"
+    };
     /** How often to sample live BLE RSSI for connected controllers. */
     private static final long RSSI_POLL_MS = 2_000L;
 
@@ -57,6 +64,7 @@ public final class OpenRigBluetooth {
         String name;
         int rssi;
         long seen;
+        boolean hasMidiUuid;
     }
 
     private static final class Link {
@@ -198,10 +206,12 @@ public final class OpenRigBluetooth {
                 }
             }
         };
-        List<ScanFilter> filters = Collections.singletonList(new ScanFilter.Builder().setServiceUuid(new ParcelUuid(MIDI_SERVICE)).build());
+        // Scan without a strict hardware UUID filter so foot controllers that advertise a vendor
+        // UUID or omit MIDI_SERVICE from their primary ADV packet (e.g. M-Vave Chocolate Plus /
+        // FootCtrlPlus, #43) are still found and filtered in software by note().
         ScanSettings settings = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
         try {
-            scanner.startScan(filters, settings, scanCallback);
+            scanner.startScan(null, settings, scanCallback);
         } catch (SecurityException e) {
             scanError = "permission missing";
             return false;
@@ -234,6 +244,50 @@ public final class OpenRigBluetooth {
         return scanError;
     }
 
+    private static boolean hasRawAsciiTag(byte[] raw, byte[] tag) {
+        if (raw == null || raw.length < tag.length) return false;
+        outer:
+        for (int i = 0; i <= raw.length - tag.length; i++) {
+            for (int j = 0; j < tag.length; j++) {
+                byte b = raw[i + j];
+                if (b >= 'A' && b <= 'Z') b = (byte) (b + 32);
+                if (b != tag[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static final byte[] SINCO_TAG = new byte[] {'s', 'i', 'n', 'c', 'o'};
+
+    /** 2 = advertises standard BLE MIDI UUID; 1 = known BLE MIDI controller (vendor UUID / Sinco / name); 0 = ignore. */
+    private static int classifyBleMidi(ScanResult r, String name) {
+        ScanRecord rec = r.getScanRecord();
+        boolean knownVendor = false;
+        if (rec != null) {
+            List<ParcelUuid> uuids = rec.getServiceUuids();
+            if (uuids != null) {
+                for (ParcelUuid pu : uuids) {
+                    if (pu == null) continue;
+                    UUID u = pu.getUuid();
+                    if (MIDI_SERVICE.equals(u)) return 2;
+                    if (SINCO_CTRL_SERVICE.equals(u)) knownVendor = true;
+                }
+            }
+            if (!knownVendor && hasRawAsciiTag(rec.getBytes(), SINCO_TAG)) {
+                knownVendor = true;
+            }
+        }
+        if (knownVendor) return 1;
+        if (name != null && !name.isEmpty()) {
+            String lower = name.toLowerCase(Locale.US);
+            for (String kw : KNOWN_CTRL_NAMES) {
+                if (lower.contains(kw)) return 1;
+            }
+        }
+        return 0;
+    }
+
     private static synchronized void note(ScanResult r) {
         BluetoothDevice d = r.getDevice();
         String name = null;
@@ -244,6 +298,8 @@ public final class OpenRigBluetooth {
             } catch (SecurityException ignored) {
             }
         }
+        int kind = classifyBleMidi(r, name);
+        if (kind == 0) return;
         long now = SystemClock.elapsedRealtime();
         String addr = d.getAddress();
         if (name != null && !name.isEmpty()) {
@@ -262,6 +318,7 @@ public final class OpenRigBluetooth {
         }
         f.device = d;
         if (name != null && !name.isEmpty()) f.name = name;
+        if (kind == 2) f.hasMidiUuid = true;
         f.rssi = r.getRssi();
         f.seen = now;
     }
@@ -271,10 +328,15 @@ public final class OpenRigBluetooth {
         long now = SystemClock.elapsedRealtime();
         found.entrySet().removeIf(e -> (now - e.getValue().seen) > 30_000L);
         List<String> out = new ArrayList<>();
-        for (Map.Entry<String, Found> e : found.entrySet()) {
-            Found f = e.getValue();
-            String name = f.name == null ? "" : f.name.replace('\t', ' ');
-            out.add(e.getKey() + "\t" + name + "\t" + f.rssi + "\t" + (now - f.seen));
+        // List confirmed standard BLE MIDI UUID devices first, then known vendor controllers.
+        for (int pass = 0; pass < 2; pass++) {
+            boolean wantMidi = (pass == 0);
+            for (Map.Entry<String, Found> e : found.entrySet()) {
+                Found f = e.getValue();
+                if (f.hasMidiUuid != wantMidi) continue;
+                String name = f.name == null ? "" : f.name.replace('\t', ' ');
+                out.add(e.getKey() + "\t" + name + "\t" + f.rssi + "\t" + (now - f.seen));
+            }
         }
         return out.toArray(new String[0]);
     }

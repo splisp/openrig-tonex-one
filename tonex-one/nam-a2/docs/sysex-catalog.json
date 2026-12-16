@@ -1738,7 +1738,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 96,
+              "default": 48,
               "used": true
             },
             {
@@ -1770,7 +1770,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 84,
+              "default": 46,
               "used": true
             },
             {
@@ -1802,7 +1802,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 88,
+              "default": 48,
               "used": true
             },
             {
@@ -1834,7 +1834,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 76,
+              "default": 44,
               "used": true
             },
             {
@@ -1866,7 +1866,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 108,
+              "default": 52,
               "used": true
             },
             {
@@ -1930,7 +1930,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 72,
+              "default": 48,
               "used": true
             },
             {
@@ -1962,7 +1962,7 @@
             {
               "label": "Time",
               "short": "Time",
-              "default": 74,
+              "default": 68,
               "used": true
             },
             {
@@ -2211,6 +2211,38 @@
               "label": "Stereo Width",
               "short": "Width",
               "default": 127,
+              "used": true
+            }
+          ]
+        },
+        {
+          "model": 7,
+          "id": "reverb.shimmer_plate",
+          "name": "Shimmer Plate",
+          "short": "Shimmer Plate",
+          "params": [
+            {
+              "label": "Decay",
+              "short": "Decay",
+              "default": 100,
+              "used": true
+            },
+            {
+              "label": "Damping",
+              "short": "Damp",
+              "default": 36,
+              "used": true
+            },
+            {
+              "label": "Mix",
+              "short": "Mix",
+              "default": 52,
+              "used": true
+            },
+            {
+              "label": "Shimmer",
+              "short": "Shimmer",
+              "default": 84,
               "used": true
             }
           ]
@@ -2844,6 +2876,44 @@
               "short": "Drift",
               "default": 25,
               "used": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "category": 15,
+      "name": "Dynamic EQ",
+      "models": [
+        {
+          "model": 0,
+          "id": "ext.dyneq",
+          "name": "Dynamic EQ",
+          "short": "Dynamic EQ",
+          "params": [
+            {
+              "label": "Amount",
+              "short": "Amt",
+              "default": 127,
+              "used": true
+            },
+            {
+              "label": "Level",
+              "short": "Level",
+              "default": 64,
+              "used": true
+            },
+            {
+              "label": "Threshold",
+              "short": "Thr",
+              "default": 64,
+              "used": true
+            },
+            {
+              "label": "Unused",
+              "short": "-",
+              "default": 0,
+              "used": false
             }
           ]
         }

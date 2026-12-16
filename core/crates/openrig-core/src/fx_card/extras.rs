@@ -1,5 +1,6 @@
 //! The catalogue's extras that aren't big panels: NAM / IR loaders and the loaded file, the gate
-//! key source, the Freeze trigger, Drop Tune steps, Kill Dry, wet cuts and compressor meters.
+//! key source, the Freeze trigger, Drop Tune steps, the Shimmer Plate's interval, Kill Dry, wet
+//! cuts and compressor meters.
 
 use super::knob::setting_row;
 use super::{AssetKind, Card, CardAction, MapTarget, SettingKey, LABEL_W};
@@ -8,7 +9,7 @@ use crate::theme;
 use crate::widgets::step_u8_distinct;
 use crate::meters;
 use eframe::egui::{self, RichText, Sense};
-use openrig_fx::block::{ToneCfg, TONE_FLAG_GATE_SC, TONE_FLAG_KILL_DRY};
+use openrig_fx::block::{ToneCfg, SHIMMER_INTERVALS, TONE_FLAG_GATE_SC, TONE_FLAG_KILL_DRY};
 use openrig_fx::catalog::{settings, Family, ParamSpec, UiExtra};
 use std::path::PathBuf;
 
@@ -171,6 +172,30 @@ pub(crate) fn gate_sidechain(card: &mut Card, ui: &mut egui::Ui) {
             .on_hover_text("Key off the clean guitar input before the chain (4-cable / Zuul style gating after the amp)");
         if v != sc {
             tone.flags ^= TONE_FLAG_GATE_SC;
+            card.block.tone = Some(tone);
+            card.changed = true;
+        }
+    });
+}
+
+/// The Shimmer Plate's interval: what each pass round the tank adds (+1 octave, +5th, both, -1
+/// octave), kept with the preset.
+pub(crate) fn shimmer_interval(card: &mut Card, ui: &mut egui::Ui) {
+    let mut tone = card.block.tone.unwrap_or_default();
+    let cur = tone.shimmer_interval();
+    let saved = card.saved().map(|s| s.tone.unwrap_or_default().shimmer_interval()).filter(|s| *s != cur);
+    ui.horizontal_wrapped(|ui| {
+        let col = if saved.is_some() { unsaved::UNSAVED } else { theme::MUTED };
+        let l = inline_label(ui, RichText::new("Interval:").size(11.5).color(col));
+        if let Some(s) = saved {
+            l.on_hover_text(format!("Saved: {}", SHIMMER_INTERVALS[s as usize].0));
+        }
+        let mut v = cur;
+        for (i, (name, hover)) in SHIMMER_INTERVALS.iter().enumerate() {
+            ui.selectable_value(&mut v, i as u8, *name).on_hover_text(*hover);
+        }
+        if v != cur {
+            tone.set_shimmer_interval(v);
             card.block.tone = Some(tone);
             card.changed = true;
         }

@@ -6,12 +6,14 @@
 //! accumulator (see [`crate::nn::kernel`]).
 
 use crate::error::{invalid, Result};
-use crate::nn::kernel::{by_width, mac, mac_dyn};
+use crate::nn::kernel::{by_width, mac, mac4, mac_dyn};
 use crate::weights::WeightReader;
 
 /// Reads a PyTorch-layout grouped weight tensor `(out, in / groups, k)` (flattened in that
-/// order, as the NAM trainer exports it) into `k` dense input-major matrices.
-/// Returns `k * inp * out` values; entry `[t][j][o]` is at `(t * inp + j) * out + o`.
+/// order, as the NAM trainer exports it) into compact per-group input-major matrices without
+/// dense zero-padding.
+/// Returns `groups * k * ipg * opg` values; entry `[g][t][j][i]` sits at
+/// `((g * k + t) * ipg + j) * opg + i`.
 fn read_grouped(inp: usize, out: usize, k: usize, groups: usize, r: &mut WeightReader, ctx: &str) -> Result<Vec<f32>> {
     if groups == 0 || !inp.is_multiple_of(groups) || !out.is_multiple_of(groups) {
         return Err(invalid(format!(
@@ -20,14 +22,13 @@ fn read_grouped(inp: usize, out: usize, k: usize, groups: usize, r: &mut WeightR
     }
     let (ipg, opg) = (inp / groups, out / groups);
     let src = r.take(out * ipg * k)?;
-    let mut wt = vec![0.0; k * inp * out];
+    let mut wt = vec![0.0; groups * k * ipg * opg];
     let mut it = src.iter();
     for g in 0..groups {
         for i in 0..opg {
             for j in 0..ipg {
                 for t in 0..k {
-                    let (o, jj) = (g * opg + i, g * ipg + j);
-                    wt[(t * inp + jj) * out + o] = *it.next().expect("sized by take");
+                    wt[((g * k + t) * ipg + j) * opg + i] = *it.next().expect("sized by take");
                 }
             }
         }
@@ -51,6 +52,7 @@ enum Base {
 pub(crate) struct Conv1x1 {
     inp: usize,
     out: usize,
+    groups: usize,
     wt: Vec<f32>,
     bias: Vec<f32>,
 }
@@ -59,7 +61,7 @@ impl Conv1x1 {
     pub fn load(inp: usize, out: usize, bias: bool, groups: usize, r: &mut WeightReader, ctx: &str) -> Result<Self> {
         let wt = read_grouped(inp, out, 1, groups, r, ctx)?;
         let bias = if bias { r.take(out)?.to_vec() } else { vec![0.0; out] };
-        Ok(Conv1x1 { inp, out, wt, bias })
+        Ok(Conv1x1 { inp, out, groups, wt, bias })
     }
 
     pub fn out_channels(&self) -> usize {
@@ -82,15 +84,63 @@ impl Conv1x1 {
     }
 
     fn run(&self, base: Base, input: &[f32], residual: &[f32], output: &mut [f32], n: usize) {
-        by_width!(self.out, O => self.run_fixed::<O>(base, input, residual, output, n),
-                  self.run_dyn(base, input, residual, output, n))
+        if self.groups == 1 {
+            by_width!(self.out, O => self.run_fixed::<O>(base, input, residual, output, n),
+                      self.run_dyn(base, input, residual, output, n))
+        } else {
+            let opg = self.out / self.groups;
+            by_width!(opg, O => self.run_grouped_fixed::<O>(base, input, residual, output, n),
+                      self.run_grouped_dyn(base, input, residual, output, n))
+        }
     }
 
     #[inline(always)]
     fn run_fixed<const O: usize>(&self, base: Base, input: &[f32], residual: &[f32], output: &mut [f32], n: usize) {
         let i = self.inp;
         let bias: &[f32; O] = self.bias[..O].try_into().expect("bias has O entries");
-        for f in 0..n {
+        let mut f = 0;
+        while f + 4 <= n {
+            let mut a0 = *bias;
+            let mut a1 = *bias;
+            let mut a2 = *bias;
+            let mut a3 = *bias;
+            match base {
+                Base::Zero => {}
+                Base::Output => {
+                    for o in 0..O {
+                        a0[o] += output[f * O + o];
+                        a1[o] += output[(f + 1) * O + o];
+                        a2[o] += output[(f + 2) * O + o];
+                        a3[o] += output[(f + 3) * O + o];
+                    }
+                }
+                Base::Residual => {
+                    for o in 0..O {
+                        a0[o] += residual[f * O + o];
+                        a1[o] += residual[(f + 1) * O + o];
+                        a2[o] += residual[(f + 2) * O + o];
+                        a3[o] += residual[(f + 3) * O + o];
+                    }
+                }
+            }
+            mac4::<O>(
+                &mut a0,
+                &mut a1,
+                &mut a2,
+                &mut a3,
+                &self.wt,
+                &input[f * i..f * i + i],
+                &input[(f + 1) * i..(f + 2) * i],
+                &input[(f + 2) * i..(f + 3) * i],
+                &input[(f + 3) * i..(f + 4) * i],
+            );
+            output[f * O..f * O + O].copy_from_slice(&a0);
+            output[(f + 1) * O..(f + 2) * O].copy_from_slice(&a1);
+            output[(f + 2) * O..(f + 3) * O].copy_from_slice(&a2);
+            output[(f + 3) * O..(f + 4) * O].copy_from_slice(&a3);
+            f += 4;
+        }
+        while f < n {
             let y: &mut [f32; O] = (&mut output[f * O..f * O + O]).try_into().expect("O wide");
             let mut acc = *bias;
             match base {
@@ -100,6 +150,7 @@ impl Conv1x1 {
             }
             mac::<O>(&mut acc, &self.wt, &input[f * i..f * i + i]);
             *y = acc;
+            f += 1;
         }
     }
 
@@ -116,6 +167,63 @@ impl Conv1x1 {
                 }
             }
             mac_dyn(y, &self.wt, &input[f * i..f * i + i]);
+        }
+    }
+
+    #[inline(always)]
+    fn run_grouped_fixed<const OPG: usize>(
+        &self,
+        base: Base,
+        input: &[f32],
+        residual: &[f32],
+        output: &mut [f32],
+        n: usize,
+    ) {
+        let (groups, inp, out) = (self.groups, self.inp, self.out);
+        let ipg = inp / groups;
+        let g_stride = ipg * OPG;
+        for f in 0..n {
+            let x_frame = &input[f * inp..f * inp + inp];
+            let y_frame = &mut output[f * out..f * out + out];
+            for g in 0..groups {
+                let y_off = g * OPG;
+                let mut acc: [f32; OPG] = self.bias[y_off..y_off + OPG].try_into().expect("OPG wide");
+                match base {
+                    Base::Zero => {}
+                    Base::Output => (0..OPG).for_each(|o| acc[o] += y_frame[y_off + o]),
+                    Base::Residual => (0..OPG).for_each(|o| acc[o] += residual[f * out + y_off + o]),
+                }
+                mac::<OPG>(
+                    &mut acc,
+                    &self.wt[g * g_stride..(g + 1) * g_stride],
+                    &x_frame[g * ipg..(g + 1) * ipg],
+                );
+                y_frame[y_off..y_off + OPG].copy_from_slice(&acc);
+            }
+        }
+    }
+
+    fn run_grouped_dyn(&self, base: Base, input: &[f32], residual: &[f32], output: &mut [f32], n: usize) {
+        let (groups, inp, out) = (self.groups, self.inp, self.out);
+        let (ipg, opg) = (inp / groups, out / groups);
+        let g_stride = ipg * opg;
+        for f in 0..n {
+            let x_frame = &input[f * inp..f * inp + inp];
+            let y_frame = &mut output[f * out..f * out + out];
+            for g in 0..groups {
+                let y_off = g * opg;
+                let y = &mut y_frame[y_off..y_off + opg];
+                let b = &self.bias[y_off..y_off + opg];
+                match base {
+                    Base::Zero => y.copy_from_slice(b),
+                    Base::Output => y.iter_mut().zip(b).for_each(|(y, b)| *y += b),
+                    Base::Residual => {
+                        let r = &residual[f * out + y_off..f * out + y_off + opg];
+                        y.iter_mut().zip(r.iter().zip(b)).for_each(|(y, (r, b))| *y = r + b);
+                    }
+                }
+                mac_dyn(y, &self.wt[g * g_stride..(g + 1) * g_stride], &x_frame[g * ipg..(g + 1) * ipg]);
+            }
         }
     }
 }
@@ -172,9 +280,10 @@ impl History {
 pub(crate) struct CausalConv {
     inp: usize,
     out: usize,
+    groups: usize,
     kernel: usize,
     dilation: usize,
-    /// `kernel` input-major matrices, see [`read_grouped`].
+    /// `groups * kernel` input-major matrices, see [`read_grouped`].
     wt: Vec<f32>,
     bias: Vec<f32>,
     hist: History,
@@ -197,7 +306,7 @@ impl CausalConv {
         }
         let wt = read_grouped(inp, out, kernel, groups, r, ctx)?;
         let bias = if bias { r.take(out)?.to_vec() } else { vec![0.0; out] };
-        Ok(CausalConv { inp, out, kernel, dilation, wt, bias, hist: History::default() })
+        Ok(CausalConv { inp, out, groups, kernel, dilation, wt, bias, hist: History::default() })
     }
 
     /// Frames of past input this convolution looks at.
@@ -217,22 +326,55 @@ impl CausalConv {
     /// Pushes `n` input frames into the history and writes `n` output frames.
     pub fn process(&mut self, input: &[f32], output: &mut [f32], n: usize) {
         self.hist.write(input, n);
-        by_width!(self.out, O => self.run_fixed::<O>(output, n), self.run_dyn(output, n))
+        if self.groups == 1 {
+            by_width!(self.out, O => self.run_fixed::<O>(output, n), self.run_dyn(output, n))
+        } else {
+            let opg = self.out / self.groups;
+            by_width!(opg, O => self.run_grouped_fixed::<O>(output, n), self.run_grouped_dyn(output, n))
+        }
     }
 
     #[inline(always)]
     fn run_fixed<const O: usize>(&self, output: &mut [f32], n: usize) {
         let (k, d, block) = (self.kernel, self.dilation, self.inp * O);
         let bias: &[f32; O] = self.bias[..O].try_into().expect("bias has O entries");
-        for f in 0..n {
+        let mut f = 0;
+        while f + 4 <= n {
+            let mut a0 = *bias;
+            let mut a1 = *bias;
+            let mut a2 = *bias;
+            let mut a3 = *bias;
+            let age0 = n - 1 - f;
+            for t in 0..k {
+                let lag = d * (k - 1 - t);
+                let wt = &self.wt[t * block..(t + 1) * block];
+                mac4::<O>(
+                    &mut a0,
+                    &mut a1,
+                    &mut a2,
+                    &mut a3,
+                    wt,
+                    self.hist.back(age0 + lag),
+                    self.hist.back(age0 - 1 + lag),
+                    self.hist.back(age0 - 2 + lag),
+                    self.hist.back(age0 - 3 + lag),
+                );
+            }
+            output[f * O..f * O + O].copy_from_slice(&a0);
+            output[(f + 1) * O..(f + 2) * O].copy_from_slice(&a1);
+            output[(f + 2) * O..(f + 3) * O].copy_from_slice(&a2);
+            output[(f + 3) * O..(f + 4) * O].copy_from_slice(&a3);
+            f += 4;
+        }
+        while f < n {
             let mut acc = *bias;
-            // Frame f is (n - 1 - f) frames before the newest one written.
             let age = n - 1 - f;
             for t in 0..k {
                 let x = self.hist.back(age + d * (k - 1 - t));
                 mac::<O>(&mut acc, &self.wt[t * block..(t + 1) * block], x);
             }
             output[f * O..f * O + O].copy_from_slice(&acc);
+            f += 1;
         }
     }
 
@@ -245,6 +387,51 @@ impl CausalConv {
             for t in 0..k {
                 let x = self.hist.back(age + d * (k - 1 - t));
                 mac_dyn(y, &self.wt[t * block..(t + 1) * block], x);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn run_grouped_fixed<const OPG: usize>(&self, output: &mut [f32], n: usize) {
+        let (groups, k, d, out) = (self.groups, self.kernel, self.dilation, self.out);
+        let ipg = self.inp / groups;
+        let t_stride = ipg * OPG;
+        let g_stride = k * t_stride;
+        for f in 0..n {
+            let y_frame = &mut output[f * out..f * out + out];
+            let age = n - 1 - f;
+            for g in 0..groups {
+                let y_off = g * OPG;
+                let x_off = g * ipg;
+                let mut acc: [f32; OPG] = self.bias[y_off..y_off + OPG].try_into().expect("OPG wide");
+                let g_base = g * g_stride;
+                for t in 0..k {
+                    let x = &self.hist.back(age + d * (k - 1 - t))[x_off..x_off + ipg];
+                    mac::<OPG>(&mut acc, &self.wt[g_base + t * t_stride..g_base + (t + 1) * t_stride], x);
+                }
+                y_frame[y_off..y_off + OPG].copy_from_slice(&acc);
+            }
+        }
+    }
+
+    fn run_grouped_dyn(&self, output: &mut [f32], n: usize) {
+        let (groups, k, d, out) = (self.groups, self.kernel, self.dilation, self.out);
+        let (ipg, opg) = (self.inp / groups, out / groups);
+        let t_stride = ipg * opg;
+        let g_stride = k * t_stride;
+        for f in 0..n {
+            let y_frame = &mut output[f * out..f * out + out];
+            let age = n - 1 - f;
+            for g in 0..groups {
+                let y_off = g * opg;
+                let x_off = g * ipg;
+                let y = &mut y_frame[y_off..y_off + opg];
+                y.copy_from_slice(&self.bias[y_off..y_off + opg]);
+                let g_base = g * g_stride;
+                for t in 0..k {
+                    let x = &self.hist.back(age + d * (k - 1 - t))[x_off..x_off + ipg];
+                    mac_dyn(y, &self.wt[g_base + t * t_stride..g_base + (t + 1) * t_stride], x);
+                }
             }
         }
     }

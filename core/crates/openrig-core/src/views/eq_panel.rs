@@ -105,7 +105,8 @@ fn high_cut_off() -> u8 {
 
 /// Low Cut corner frequency: `None` when off, else 20..600 Hz (log scale over 1..127).
 pub fn low_cut_hz(cc: u8) -> Option<f32> {
-    (cc != LOW_CUT_OFF).then(|| 20.0 * 30.0_f32.powf((cc & 0x7F) as f32 / 127.0))
+    let cc = cc & 0x7F;
+    (cc != LOW_CUT_OFF).then(|| 20.0 * 30.0_f32.powf(cc as f32 / 127.0))
 }
 
 /// High Cut corner frequency: `None` when off, else 1.5..20 kHz (log scale over 0..126).
@@ -503,20 +504,25 @@ impl BiquadCoeffs {
         }
     }
 
-    /// Evaluates exact dB magnitude response at frequency `hz` for sample rate `fs`.
-    pub fn mag_db(&self, hz: f32, fs: f32) -> f32 {
-        let w = 2.0 * PI * hz / fs;
-        let c1 = w.cos();
-        let s1 = w.sin();
-        let c2 = (2.0 * w).cos();
-        let s2 = (2.0 * w).sin();
+    /// Squared magnitude response `|H(e^{jw})|^2` given precomputed `(c1, s1, c2, s2)`.
+    #[inline(always)]
+    fn mag_sq(&self, c1: f32, s1: f32, c2: f32, s2: f32) -> f32 {
         let nr = self.b0 + self.b1 * c1 + self.b2 * c2;
         let ni = -self.b1 * s1 - self.b2 * s2;
         let dr = 1.0 + self.a1 * c1 + self.a2 * c2;
         let di = -self.a1 * s1 - self.a2 * s2;
         let num = nr * nr + ni * ni;
         let den = (dr * dr + di * di).max(1e-18);
-        10.0 * (num / den).max(1e-12).log10()
+        num / den
+    }
+
+    /// Evaluates exact dB magnitude response at frequency `hz` for sample rate `fs`.
+    pub fn mag_db(&self, hz: f32, fs: f32) -> f32 {
+        let w = 2.0 * PI * hz / fs;
+        let (s1, c1) = w.sin_cos();
+        let c2 = 2.0 * c1 * c1 - 1.0;
+        let s2 = 2.0 * s1 * c1;
+        10.0 * self.mag_sq(c1, s1, c2, s2).max(1e-12).log10()
     }
 }
 
@@ -541,16 +547,34 @@ pub fn band_params(cfg: &MultiBandEqCfg, mode: EqPanelMode, idx: usize) -> (Band
     }
 }
 
-/// Evaluates combined EQ frequency response (in dB, including output trim) at `hz` (@ 48 kHz).
+/// Evaluates combined EQ frequency response (in dB, including output trim and HP/LP cuts) at `hz` (@ 48 kHz).
 pub fn eval_total_mag_db(cfg: &MultiBandEqCfg, mode: EqPanelMode, hz: f32) -> f32 {
-    let mut sum = gain_cc_to_db(cfg.level_cc);
+    let w = 2.0 * PI * hz / 48_000.0;
+    let (s1, c1) = w.sin_cos();
+    let c2 = 2.0 * c1 * c1 - 1.0;
+    let s2 = 2.0 * s1 * c1;
+    let mut mag_sq = 1.0_f64;
     for i in 0..mode.active_bands() {
         let (kind, f0, g, q) = band_params(cfg, mode, i);
         if g.abs() >= 0.05 {
-            sum += BiquadCoeffs::design(kind, f0, g, q, 48_000.0).mag_db(hz, 48_000.0);
+            mag_sq *= BiquadCoeffs::design(kind, f0, g, q, 48_000.0).mag_sq(c1, s1, c2, s2) as f64;
         }
     }
-    sum
+    if let Some(f) = low_cut_hz(cfg.low_cut_cc) {
+        let (s0, s1_cut) = BiquadCoeffs::cut_sections(true, f, cfg.low_cut_slope, 48_000.0);
+        mag_sq *= s0.mag_sq(c1, s1, c2, s2) as f64;
+        if let Some(b) = s1_cut {
+            mag_sq *= b.mag_sq(c1, s1, c2, s2) as f64;
+        }
+    }
+    if let Some(f) = high_cut_hz(cfg.high_cut_cc) {
+        let (s0, s1_cut) = BiquadCoeffs::cut_sections(false, f, cfg.high_cut_slope, 48_000.0);
+        mag_sq *= s0.mag_sq(c1, s1, c2, s2) as f64;
+        if let Some(b) = s1_cut {
+            mag_sq *= b.mag_sq(c1, s1, c2, s2) as f64;
+        }
+    }
+    gain_cc_to_db(cfg.level_cc) + (10.0 * mag_sq.max(1e-12).log10()) as f32
 }
 
 /// Renders the shared interactive EQ panel (10-Band Graphic faders OR 3/10-Band Parametric curve
@@ -696,9 +720,14 @@ fn paint_response_canvas(
         };
         p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0_f32, col));
         if show_labels && (db == 12.0 || db == 0.0 || db == -12.0) {
+            let (ty, align) = if db == 12.0 {
+                (y + 2.0, egui::Align2::LEFT_TOP)
+            } else {
+                (y - 2.0, egui::Align2::LEFT_BOTTOM)
+            };
             p.text(
-                pos2(rect.left() + 5.0, y - 2.0),
-                egui::Align2::LEFT_BOTTOM,
+                pos2(rect.left() + 5.0, ty),
+                align,
                 lbl,
                 FontId::monospace(9.0),
                 Color32::from_rgb(95, 102, 118),
@@ -714,38 +743,65 @@ fn paint_response_canvas(
     // One point per 2 px: the response is exact at every point, and narrow (high-Q) bands need
     // this density to draw as curves rather than corners.
     let steps = ((rect.width() / 2.0) as usize).clamp(96, 1024);
-    if let Some(s) = saved {
-        let ghost = response_curve(s, mode, rect, steps).1;
+    let cache_key = EqCurveCacheKey {
+        cfg: *cfg,
+        saved: saved.copied(),
+        mode,
+        selected_band,
+        steps,
+    };
+    let cache_id = egui::Id::new(("openrig_eq_curve_cache", mode as u8, selected_band.is_some()));
+    let cached = p.ctx().data_mut(|d| {
+        let entry = d.get_temp::<std::sync::Arc<EqCurveCache>>(cache_id);
+        if let Some(hit) = entry.filter(|c| c.key == cache_key) {
+            hit
+        } else {
+            let built = std::sync::Arc::new(EqCurveCache::build(cache_key));
+            d.insert_temp(cache_id, built.clone());
+            built
+        }
+    });
+
+    let inv_steps = 1.0 / (steps as f32);
+    let to_screen = |dbs: &[f32]| -> Vec<Pos2> {
+        let mut pts = Vec::with_capacity(dbs.len());
+        for (s, &db) in dbs.iter().enumerate() {
+            let x = rect.left() + (s as f32 * inv_steps) * rect.width();
+            pts.push(pos2(x, db_to_y(rect, db)));
+        }
+        pts
+    };
+
+    if let Some(ghost_db) = &cached.ghost_db {
+        let ghost = to_screen(ghost_db);
         p.add(egui::Shape::line(ghost, Stroke::new(1.5_f32, crate::rig::unsaved::UNSAVED.gamma_multiply(0.55))));
     }
-    let (biquads, curve, active_mask) = response_curve(cfg, mode, rect, steps);
-    let n_bands = mode.active_bands();
+    let curve = to_screen(&cached.curve_db);
     let zero_y = db_to_y(rect, 0.0);
 
     // Optional selected-band highlight curve
-    if let Some(sel) = selected_band {
-        if sel < n_bands && active_mask[sel] {
-            let bcol = BAND_COLORS[sel % BAND_COLORS.len()];
-            let mut pts = Vec::with_capacity(steps + 1);
-            for s in 0..=steps {
-                let frac = s as f32 / steps as f32;
-                let hz = 20.0 * 1000.0_f32.powf(frac);
-                let db = biquads[sel].mag_db(hz, 48_000.0);
-                pts.push(pos2(rect.left() + frac * rect.width(), db_to_y(rect, db)));
-            }
-            p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, bcol.gamma_multiply(0.7))));
-        }
+    if let (Some(sel), Some(sel_db)) = (selected_band, &cached.sel_db) {
+        let bcol = BAND_COLORS[sel % BAND_COLORS.len()];
+        let pts = to_screen(sel_db);
+        p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, bcol.gamma_multiply(0.7))));
     }
 
+    // Single triangle-strip Mesh instead of hundreds of convex_polygon allocations per frame.
     let fill_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 26);
-    for seg in curve.windows(2) {
-        let poly = vec![
-            seg[0],
-            seg[1],
-            pos2(seg[1].x, zero_y),
-            pos2(seg[0].x, zero_y),
-        ];
-        p.add(egui::Shape::convex_polygon(poly, fill_col, Stroke::NONE));
+    if curve.len() >= 2 {
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.reserve(curve.len() * 2);
+        mesh.indices.reserve((curve.len() - 1) * 6);
+        let uv = egui::epaint::WHITE_UV;
+        for &pt in &curve {
+            mesh.vertices.push(egui::epaint::Vertex { pos: pt, uv, color: fill_col });
+            mesh.vertices.push(egui::epaint::Vertex { pos: pos2(pt.x, zero_y), uv, color: fill_col });
+        }
+        for i in 0..(curve.len() - 1) as u32 {
+            let v = i * 2;
+            mesh.indices.extend_from_slice(&[v, v + 2, v + 3, v, v + 3, v + 1]);
+        }
+        p.add(egui::Shape::mesh(mesh));
     }
     p.add(egui::Shape::line(curve, Stroke::new(2.0_f32, accent)));
 
@@ -757,55 +813,97 @@ fn paint_response_canvas(
     );
 }
 
-/// The band filters of `cfg`, its combined response as screen points across `rect`, and which
-/// bands are active.
-#[allow(clippy::type_complexity)]
-fn response_curve(cfg: &MultiBandEqCfg, mode: EqPanelMode, rect: Rect, steps: usize) -> ([BiquadCoeffs; EQ_MAX_BANDS], Vec<Pos2>, [bool; EQ_MAX_BANDS]) {
-    // Precompute active biquads once per frame
+#[derive(Clone, PartialEq, Eq)]
+struct EqCurveCacheKey {
+    cfg: MultiBandEqCfg,
+    saved: Option<MultiBandEqCfg>,
+    mode: EqPanelMode,
+    selected_band: Option<usize>,
+    steps: usize,
+}
+
+struct EqCurveCache {
+    key: EqCurveCacheKey,
+    curve_db: Vec<f32>,
+    ghost_db: Option<Vec<f32>>,
+    sel_db: Option<Vec<f32>>,
+}
+
+impl EqCurveCache {
+    fn build(key: EqCurveCacheKey) -> Self {
+        let steps = key.steps;
+        let inv_steps = 1.0 / (steps as f32);
+        // Compute trig pairs (c1, s1, c2, s2) once per frequency step and reuse across all bands/cuts/ghost.
+        let mut trig = Vec::with_capacity(steps + 1);
+        for s in 0..=steps {
+            let hz = 20.0 * 1000.0_f32.powf(s as f32 * inv_steps);
+            let w = 2.0 * PI * hz / 48_000.0;
+            let (s1, c1) = w.sin_cos();
+            trig.push((c1, s1, 2.0 * c1 * c1 - 1.0, 2.0 * s1 * c1));
+        }
+        let (biquads, active_mask, curve_db) = response_curve_db(&key.cfg, key.mode, &trig);
+        let ghost_db = key.saved.as_ref().map(|s| response_curve_db(s, key.mode, &trig).2);
+        let sel_db = key.selected_band.and_then(|sel| {
+            if sel < key.mode.active_bands() && active_mask[sel] {
+                let bq = biquads[sel];
+                let pts = trig
+                    .iter()
+                    .map(|&(c1, s1, c2, s2)| 10.0 * bq.mag_sq(c1, s1, c2, s2).max(1e-12).log10())
+                    .collect();
+                Some(pts)
+            } else {
+                None
+            }
+        });
+        Self { key, curve_db, ghost_db, sel_db }
+    }
+}
+
+/// Evaluates `cfg`'s combined response in dB at precomputed `(c1, s1, c2, s2)` trig steps,
+/// multiplying squared magnitudes across bands + cuts so `log10` runs only once per step.
+fn response_curve_db(
+    cfg: &MultiBandEqCfg,
+    mode: EqPanelMode,
+    trig: &[(f32, f32, f32, f32)],
+) -> ([BiquadCoeffs; EQ_MAX_BANDS], [bool; EQ_MAX_BANDS], Vec<f32>) {
     let n_bands = mode.active_bands();
     let mut biquads = [BiquadCoeffs::IDENTITY; EQ_MAX_BANDS];
     let mut active_mask = [false; EQ_MAX_BANDS];
+    let mut active_list = Vec::with_capacity(n_bands + 4);
     for i in 0..n_bands {
         let (kind, f0, g, q) = band_params(cfg, mode, i);
         if g.abs() >= 0.05 {
-            biquads[i] = BiquadCoeffs::design(kind, f0, g, q, 48_000.0);
+            let bq = BiquadCoeffs::design(kind, f0, g, q, 48_000.0);
+            biquads[i] = bq;
             active_mask[i] = true;
+            active_list.push(bq);
         }
     }
     let trim_db = gain_cc_to_db(cfg.level_cc);
-    let mut cuts: Vec<BiquadCoeffs> = Vec::with_capacity(4);
     if let Some(f) = low_cut_hz(cfg.low_cut_cc) {
         let (s0, s1) = BiquadCoeffs::cut_sections(true, f, cfg.low_cut_slope, 48_000.0);
-        cuts.push(s0);
+        active_list.push(s0);
         if let Some(b) = s1 {
-            cuts.push(b);
+            active_list.push(b);
         }
     }
     if let Some(f) = high_cut_hz(cfg.high_cut_cc) {
         let (s0, s1) = BiquadCoeffs::cut_sections(false, f, cfg.high_cut_slope, 48_000.0);
-        cuts.push(s0);
+        active_list.push(s0);
         if let Some(b) = s1 {
-            cuts.push(b);
+            active_list.push(b);
         }
     }
 
-    // Combined magnitude response curve
-    let mut curve = Vec::with_capacity(steps + 1);
-    for s in 0..=steps {
-        let frac = s as f32 / steps as f32;
-        let hz = 20.0 * 1000.0_f32.powf(frac);
-        let mut db = trim_db;
-        for i in 0..n_bands {
-            if active_mask[i] {
-                db += biquads[i].mag_db(hz, 48_000.0);
-            }
+    let mut curve_db = Vec::with_capacity(trig.len());
+    for &(c1, s1, c2, s2) in trig {
+        let mut mag_sq = 1.0_f64;
+        for bq in &active_list {
+            mag_sq *= bq.mag_sq(c1, s1, c2, s2) as f64;
         }
-        for c in &cuts {
-            db += c.mag_db(hz, 48_000.0);
-        }
-        curve.push(pos2(rect.left() + frac * rect.width(), db_to_y(rect, db)));
+        curve_db.push(trim_db + (10.0 * mag_sq.max(1e-12).log10()) as f32);
     }
-    (biquads, curve, active_mask)
+    (biquads, active_mask, curve_db)
 }
 
 fn show_graphic_ui(
@@ -822,9 +920,16 @@ fn show_graphic_ui(
     let centers: Vec<f32> = (0..n_bands).map(|i| band_params(cfg, mode, i).1).collect();
     let labels: &[&str] = if is_mesa { &MESA_5_LABELS } else { &ISO_10_LABELS };
 
-    // 1. Live frequency-response preview strip
-    let graph_w = ui.available_width().max(320.0);
-    let (graph_rect, _) = ui.allocate_exact_size(vec2(graph_w, 66.0), Sense::hover());
+    // 1. Live frequency-response preview strip (tall enough that +12 / 0 / -12 dB and 50..16k
+    // labels never collide or clip on desktop or mobile).
+    let visible_w = ui.clip_rect().width();
+    let avail_w = if visible_w.is_finite() && visible_w > 0.0 {
+        ui.available_width().min(visible_w)
+    } else {
+        ui.available_width()
+    };
+    let graph_w = avail_w.max(220.0);
+    let (graph_rect, _) = ui.allocate_exact_size(vec2(graph_w, 116.0), Sense::hover());
     paint_response_canvas(ui, graph_rect, cfg, mode, None, accent, true, saved, None);
 
     if is_mesa {
@@ -856,17 +961,16 @@ fn show_graphic_ui(
     let active_band_id = base_id.with("geq_active_band");
     let mut active_band: Option<usize> = ui.ctx().data(|d| d.get_temp(active_band_id));
 
-    // 2. Crisp vertical graphic EQ faders (5 or 10 bands)
+    // 2. Crisp vertical graphic EQ faders (5 or 10 bands): always keep every band on ONE row by
+    // subtracting the 30 px dB-scale column AND all 2 px inter-column gaps before dividing.
     let fader_h = 128.0_f32;
-    let col_w = if crate::layout::get(ui.ctx()).compact() {
-        // A phone: every fader on one row (the scale column and 2 pt gaps taken out first).
-        ((ui.available_width() - 32.0 - 2.0 * n_bands as f32) / n_bands as f32).clamp(24.0, 86.0)
-    } else {
-        let total_w = ui.available_width().max(380.0);
-        ((total_w - 36.0) / n_bands as f32).clamp(34.0, 86.0)
-    };
+    let gaps = 2.0 * (n_bands as f32 + 1.0);
+    let min_col = if crate::layout::get(ui.ctx()).compact() { 24.0 } else { 28.0 };
+    let col_w = ((avail_w - 30.0 - gaps - 2.0) / n_bands as f32)
+        .floor()
+        .clamp(min_col, 86.0);
 
-    crate::adaptive::row(ui, |ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
 
         // Left dB scale column (+12 / 0 / -12)
@@ -1408,5 +1512,58 @@ mod tests {
         let d18 = eval_lp(CutSlope::Db18, 4000.0);
         let d24 = eval_lp(CutSlope::Db24, 4000.0);
         assert!(d6 > d12 + 4.0 && d12 > d18 + 4.0 && d18 > d24 + 4.0, "d6={d6} d12={d12} d18={d18} d24={d24}");
+    }
+
+    #[test]
+    fn graphic10_keeps_all_ten_bands_on_one_row_on_foldable_widths() {
+        use crate::layout::{Layout, SizeClass};
+        for width in [540.0_f32, 680.0, 820.0] {
+            let ctx = egui::Context::default();
+            let mut cfg = MultiBandEqCfg::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))),
+                ..Default::default()
+            };
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                shapes = ctx
+                    .run(raw.clone(), |ctx| {
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new("openrig_layout"),
+                                Layout {
+                                    class: if width >= 840.0 { SizeClass::Expanded } else { SizeClass::Medium },
+                                    touch: true,
+                                    portrait: width < 700.0,
+                                    size: vec2(width, 600.0),
+                                },
+                            );
+                        });
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_multiband_eq_panel(ui, "geq10_test", EqPanelMode::Graphic10, &mut cfg, theme::OK);
+                        });
+                    })
+                    .shapes;
+            }
+            // Skip the response-curve grid labels above y=125 and inspect the fader header row.
+            let band_pos = |lbl: &str| {
+                shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == lbl && t.pos.y > 125.0 => Some(t.pos),
+                    _ => None,
+                })
+            };
+            let p31 = band_pos("31").expect("31 Hz fader label drawn");
+            let p16k = band_pos("16k").expect("16k fader label drawn");
+            assert!(
+                (p16k.y - p31.y).abs() < 2.0,
+                "16k band wrapped onto a second row at width={width}: y31={}, y16k={}",
+                p31.y, p16k.y
+            );
+            assert!(
+                p16k.x < width,
+                "16k band overflowed right edge at width={width}: x16k={}",
+                p16k.x
+            );
+        }
     }
 }

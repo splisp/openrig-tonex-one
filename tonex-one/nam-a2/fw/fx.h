@@ -2,6 +2,7 @@
 #define TONEX_FX_H
 
 #include <stdint.h>
+#include "cold.h"
 
 /* Modular onboard ToneX One Cortex-M7 DSP block IDs (14 freely reorderable slots in chain_order[14]!)
  * Original IDs 0..11 preserved; Cab IR Loaders appended at 12..13.
@@ -17,7 +18,7 @@ enum {
     FX_EQ     = 5,  /* Default: EQ (0=3-Band, 1=Mid-Scoop, 2=Warm British, 3=Studio Tilt, 4=3-Band Param, 5=10-Band GEQ, 6=10-Band Param) */
     FX_MOD    = 6,  /* Default: Mod 1 (0=Stereo Chorus, 1=Tri-Chorus, 2=Classic Flanger, 3=Jet Flanger, 4=Pitch Vibrato) */
     FX_DELAY  = 7,  /* Default: Delay (0=Tape Stereo, 1=Ping-Pong, 2=Crisp Digital, 3=Analog BBD, 4=Mod Delay, 5=Slapback, 6=4-Tap, 7=Reverse) */
-    FX_REVERB = 8,  /* Default: Reverb (0=Hall, 1=Plate, 2=Spring, 3=Studio Room, 4=Ambient Shimmer +1 Oct, 5=Studio Plate, 6=Cloud) */
+    FX_REVERB = 8,  /* Default: Reverb (0=Hall, 1=Plate, 2=Spring, 3=Studio Room, 4=Ambient Shimmer +1 Oct, 5=Studio Plate, 6=Cloud, 7=Shimmer Plate) */
     FX_PITCH  = 9,  /* Default: Pitch (0=Octave Down, 1=Octave Up, 2=Organ -1/+1, 3=Detune Doubler, 4=Whammy -12..+12) */
     FX_FILTER = 10, /* Default: Filter (0=Auto-Wah Up, 1=Funk Wah Down, 2=CryBaby Manual, 3=Q-Tron Bandpass, 4=LFO Filter) */
     FX_MOD2   = 11, /* Default: Mod 2 (0=4-Stage Phaser, 1=8-Stage Phaser, 2=Uni-Vibe, 3=Optical Trem, 4=Harmonic Trem, 5=Rotary) */
@@ -42,8 +43,15 @@ enum {
     FXCAT_ACOUSTIC = 11, /* Body sim: voice in bits 0..2 (0 dread, 1 jumbo, 2 parlor, 3 nylon, 4 12-str dread, 5 12-str jumbo) */
     FXCAT_FREEZE   = 12, /* SDRAM Audio Freeze: 0=Latch, 1=Momentary */
     FXCAT_DRIVE2   = 13, /* Boost / Fuzz (v1.3.46): 0=RC Booster, 1=Fuzz Face Ge, 2=Fuzz Face Si */
-    FXCAT_FEEDBACK = 14  /* Feedbacker (v1.3.46, feedback.h): bits 0..1 harmonic, bit 2 Hold */
+    FXCAT_FEEDBACK = 14, /* Feedbacker (v1.3.46, feedback.h): bits 0..1 harmonic, bit 2 Hold */
+    FXCAT_EXT      = 15  /* Extended categories (v1.3.61): sub_model (bits 0..2) picks FXEXT_* */
 };
+
+/* Extended categories (FXCAT_EXT): the block's sub_model says which. */
+enum {
+    FXEXT_DYNEQ = 0      /* Dynamic EQ (dyneq.h) */
+};
+#define FX_MODEL_DYNEQ ((uint8_t)((FXCAT_EXT << 3) | FXEXT_DYNEQ))
 
 #define FX_ASSIGNABLE_SLOTS 10
 /* Delay, Reverb and Pitch keep their own memory: a preset can hold this many of each (v1.3.3).
@@ -71,14 +79,14 @@ enum {
 #define FX_TONE_EQ_LO_SLOPE_SH 2u
 #define FX_TONE_EQ_HI_SLOPE_SH 4u
 typedef struct {
-    uint8_t magic;      /* FX_TONE_MAGIC when valid */
-    uint8_t dly_lo_cc;  /* 0 = Off, 1..127 -> 20..1000 Hz Delay wet Low Cut */
-    uint8_t dly_hi_cc;  /* 127 = Off, 0..126 -> 800..16000 Hz Delay wet High Cut */
-    uint8_t rev_lo_cc;  /* 0 = Off, 1..127 -> 20..1000 Hz Reverb wet Low Cut */
-    uint8_t rev_hi_cc;  /* 127 = Off, 0..126 -> 800..16000 Hz Reverb wet High Cut */
-    uint8_t flags;      /* FX_TONE_FLAG_* */
-    uint8_t rsv0;
-    uint8_t rsv1;
+    uint8_t magic;       /* FX_TONE_MAGIC when valid */
+    uint8_t dly_lo_cc;   /* 0 = Off, 1..127 -> 20..1000 Hz Delay wet Low Cut */
+    uint8_t dly_hi_cc;   /* 127 = Off, 0..126 -> 800..16000 Hz Delay wet High Cut */
+    uint8_t rev_lo_cc;   /* 0 = Off, 1..127 -> 20..1000 Hz Reverb wet Low Cut */
+    uint8_t rev_hi_cc;   /* 127 = Off, 0..126 -> 800..16000 Hz Reverb wet High Cut */
+    uint8_t flags;       /* FX_TONE_FLAG_* */
+    uint8_t dly_duck_cc; /* 0 = Off, 1..127 -> 0..100% Delay wet ducking (v1.3.67, was rsv0) */
+    uint8_t frz_motion_cc; /* 0 = default (25 %), 1..127 -> 0..100 % Audio Freeze Motion (v1.3.68, was rsv1) */
 } fx_tone_cfg_t; /* 8 B */
 
 /* 4-Tap Modulated per-tap settings (v1.3.46). A preset holds one unit per delay block (a preset
@@ -179,7 +187,7 @@ static inline uint8_t fx_effective_cat(uint8_t blk, uint8_t raw_model) {
     uint8_t def = fx_default_cat(blk);
     if (def == 0u) return 0u;
     uint8_t ov = (raw_model >> 3) & 0x0Fu;
-    if (ov >= FXCAT_GATE && ov <= FXCAT_FEEDBACK) return ov;
+    if (ov >= FXCAT_GATE && ov <= FXCAT_EXT) return ov;
     return def;
 }
 
@@ -233,9 +241,25 @@ void fx_gate_restore(int slot_idx, const fx_gate_state_t *in);
  * lo_cc: 0 = off, 1..127 = 20..600 Hz.  hi_cc: 127 = off, 0..126 = 1.5..20 kHz. */
 #define EQ_CUT_LO_OFF 0u
 #define EQ_CUT_HI_OFF 127u
-void fx_set_eq_cut(uint8_t lo_cc, uint8_t hi_cc);
+COLD_TEXT void fx_set_eq_cut(uint8_t lo_cc, uint8_t hi_cc);
+COLD_TEXT void fx_set_eq_cut_slot(int slot_idx, uint8_t lo_cc, uint8_t hi_cc, uint8_t lo_sl, uint8_t hi_sl);
+COLD_TEXT void fx_reset_extra_eq_cuts(void);
 void fx_tone_default(fx_tone_cfg_t *cfg);
-void fx_set_tone_cfg(const fx_tone_cfg_t *cfg);
+
+/* Reverb extras, one byte per preset (v1.3.71; the persisted pool's last free bytes, 0x2027BFE0).
+ * Stored as REV_EXT_MAGIC | bits; on the wire (SysEx 0x3F byte 9, the 0x73 dump) only the bits.
+ *   bits 0..1: Shimmer Plate interval (REV_SHIM_*), bits 2..3: reserved (0). */
+#define REV_EXT_MAGIC     0x50u
+#define REV_EXT_BITS      0x0Fu
+#define REV_EXT_DEFAULT   REV_EXT_MAGIC  /* +1 octave */
+#define REV_EXT_SHIM_MASK 0x03u
+enum { REV_SHIM_OCT = 0, REV_SHIM_FIFTH = 1, REV_SHIM_OCT_FIFTH = 2, REV_SHIM_OCT_DOWN = 3 };
+/* A stored byte as a valid one: flash saved by older firmware (0xFF, 0x00) reads as the default. */
+static inline uint8_t rev_ext_valid(uint8_t v) {
+    return ((v & 0xF0u) == REV_EXT_MAGIC) ? v : (uint8_t)REV_EXT_DEFAULT;
+}
+void fx_set_rev_ext(uint8_t v);
+COLD_TEXT void fx_set_tone_cfg(const fx_tone_cfg_t *cfg);
 /* Delay instance `inst` plays these taps when its block is 4-Tap Modulated (NULL = the original
  * fixed taps). Call before fx_delay_need for that instance. */
 void fx_set_mtap(int inst, const mtap_unit_t *u);

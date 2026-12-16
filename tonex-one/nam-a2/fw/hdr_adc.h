@@ -34,20 +34,20 @@
 #include <stdint.h>
 
 /* Measured hardware analog ratio G = ADC2 (Slot 0) / ADC1 (Slot 2) and polarity (+1.0f).
- * Laboratory 20 Hz - 20 kHz loopback verified on live ToneX One:
+ * Laboratory 20 Hz - 20 kHz loopback verified at 100% digital unity on live ToneX One:
  *   - Slot 0 = AK4619VN ADC2 (Reg 0x05 = 0x22, 0 dB PGA): +21.545 dB external gain, linear to +/-0.015 dB up to 0.97 FS
- *   - Slot 2 = AK4619VN ADC1 (Reg 0x04 = 0x44, +6 dB PGA): +5.98 dB free SNR (-93.5 dBFS noise), ~+16 dBu unclippable headroom
- *   - Exact ratio G = 5.9841 (+15.540 dB, flat to +/-0.003 dB across 200 Hz..20 kHz, coh=1.00000, phase +/-0.57 deg)
+ *   - Slot 2 = AK4619VN ADC1 (Reg 0x04 = 0x22, 0 dB PGA): full ~+12.3 dBu unclipped analog headroom
+ *   - Exact ratio G = 11.947 (+21.545 dB at 04=22 / 05=22, flat to +/-0.01 dB across 200 Hz..20 kHz)
  *   - ADC Digital Filter Reg 0x0A = 0x22 (Short-Delay Sharp Roll-off: -14 samples / -0.29 ms latency, zero pre-ringing)
- *   - Input Trim + HDR_ADC_REF_DB (+3.3 dB digital + 6.0 dB ADC1 analog = +9.3 dB total -> exact +12.0 dBu 0 dBFS) applied in float! */
+ *   - Input Trim + HDR_ADC_REF_DB (0.0 dB net -> true ~+12.3 dBu 0 dBFS, fixing #53!) */
 #ifndef HDR_ADC_GAIN
-#define HDR_ADC_GAIN     5.9841f        /* +15.540 dB measured on live ToneX One @ 04=44 / 05=22 */
+#define HDR_ADC_GAIN     11.947f        /* +21.545 dB measured on live ToneX One @ 04=22 / 05=22 */
 #endif
 #ifndef HDR_ADC_POLARITY
 #define HDR_ADC_POLARITY 1.0f           /* +1.0f in-phase */
 #endif
 #ifndef HDR_ADC_REF_DB
-#define HDR_ADC_REF_DB   3.3f           /* +6.0 dB ADC1 analog + 3.3 dB digital = +9.3 dB total (exact +12.0 dBu 0 dBFS) */
+#define HDR_ADC_REF_DB   0.0f           /* 0.0 dB ADC1 analog + 0.0 dB digital = 0.0 dB net (~+12.3 dBu 0 dBFS) */
 #endif
 
 #define HDR_ADC_INV_GAIN (1.0f / HDR_ADC_GAIN)

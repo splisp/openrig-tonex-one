@@ -26,6 +26,7 @@ static int32_t  g_hw_tx_l[HW_RING_FRAMES] __attribute__((section(".dtcm")));
 static int32_t  g_hw_tx_r[HW_RING_FRAMES] __attribute__((section(".dtcm")));
 static volatile uint32_t g_hw_tx_wr __attribute__((section(".dtcm")));
 static volatile uint32_t g_hw_tx_rd __attribute__((section(".dtcm")));
+static int32_t g_tx_r_prev __attribute__((section(".dtcm")));
 
 static codec_stats_t g_cstats __attribute__((section(".dtcm")));
 static volatile uint8_t g_test_tone_mode __attribute__((section(".dtcm")));
@@ -220,12 +221,16 @@ static void sai1_isr(void) {
             }
         }
         /* Empirically verified TDM128 true balanced stereo alignment on ToneX One (AK4619 0xAC + Reg 0x12=0x04):
-         *   DAC2 (Slots 1,2) drives 1/4" LEFT  output: (+sl) - (-sl) = +2L
-         *   DAC1 (Slots 3,0) drives 1/4" RIGHT output: (+sr) - (-sr) = +2R */
-        I2S1_TDR0 = (uint32_t)(-sr); /* Slot 0 -> DAC1R (Right -) */
-        I2S1_TDR0 = (uint32_t)( sl); /* Slot 1 -> DAC2L (Left +)  */
-        I2S1_TDR0 = (uint32_t)(-sl); /* Slot 2 -> DAC2R (Left -)  */
-        I2S1_TDR0 = (uint32_t)( sr); /* Slot 3 -> DAC1L (Right +) */
+         *   With SAI1 FSP=0, LRCK falls at SAI1 Slot 1 (AK4619VN Slot 0), so SAI1 Slot 0 carries AK4619VN
+         *   Slot 3 of the PREVIOUS frame (N-1). Delaying Slot 0 by 1 sample aligns BOTH Right differential
+         *   legs to the exact same sample N (fixing #53 Right-channel 1-sample comb roll-off):
+         *     DAC2 (Slots 1,2) drives 1/4" LEFT  output: (+sl[N]) - (-sl[N]) = +2L
+         *     DAC1 (Slots 3,0) drives 1/4" RIGHT output: (+sr[N]) - (-sr[N]) = +2R */
+        I2S1_TDR0 = (uint32_t)(-g_tx_r_prev); /* Slot 0 -> AK Slot 3 of frame N-1: DAC1R (Right -) */
+        I2S1_TDR0 = (uint32_t)( sl);          /* Slot 1 -> AK Slot 0 of frame N:   DAC2L (Left +)  */
+        I2S1_TDR0 = (uint32_t)(-sl);          /* Slot 2 -> AK Slot 1 of frame N:   DAC2R (Left -)  */
+        I2S1_TDR0 = (uint32_t)( sr);          /* Slot 3 -> AK Slot 2 of frame N:   DAC1L (Right +) */
+        g_tx_r_prev = sr;
         g_cstats.tx_frames++;
     }
 }
@@ -245,6 +250,7 @@ int codec_init(void) {
     memset(&g_cstats, 0, sizeof(g_cstats));
     g_hw_rx_wr = g_hw_rx_rd = 0;
     g_hw_tx_wr = g_hw_tx_rd = 0;
+    g_tx_r_prev = 0;
     g_dc_xl1 = g_dc_yl1 = g_dc_xr1 = g_dc_yr1 = 0.0f;
 
     /* 1. Hold 1/4" Output Anti-Pop Mute ON (GPIO_AD_B0_03 = HIGH -> TP19 muted) and
@@ -357,7 +363,7 @@ int codec_init(void) {
     ok &= i2c_write_reg(0x10, 0x01, 0xAC); /* TDM128 I2S compatible (TDM=1, DCF=010), 32-bit slot, BCKP=0 */
     ok &= i2c_write_reg(0x10, 0x02, 0x1C); /* SLOT=1 (slot-length basis for TDM128), 32-bit DAC, 24-bit ADC */
     ok &= i2c_write_reg(0x10, 0x03, 0x00); /* 256fs = 12.288 MHz @ 48 kHz */
-    ok &= i2c_write_reg(0x10, 0x04, 0x44); /* ADC1 (Slot 2, high-headroom) +6 dB analog PGA (+5.98 dB free SNR, ~+16 dBu FS) */
+    ok &= i2c_write_reg(0x10, 0x04, 0x22); /* ADC1 (Slot 2, high-headroom) 0 dB analog PGA (full +12.3 dBu headroom, unclipped!) */
     ok &= i2c_write_reg(0x10, 0x05, 0x22); /* ADC2 (Slot 0, high-gain +21.54 dB) 0 dB analog PGA (never clips early) */
     ok &= i2c_write_reg(0x10, 0x06, 0x30); /* ADC1L 0 dB digital vol */
     ok &= i2c_write_reg(0x10, 0x07, 0x30); /* ADC1R 0 dB digital vol */
@@ -520,14 +526,14 @@ void codec_set_hp_boost_steps(uint8_t steps) {
 }
 
 void codec_set_adc_gain_step(uint8_t step) {
-    /* Dual-ADC HDR mode locks AK4619VN analog PGAs asymmetrically:
-     *   ADC1 (Reg 0x04, Slot 2) = +6 dB (0x44): ~+16 dBu unclippable headroom, +5.98 dB free SNR.
-     *   ADC2 (Reg 0x05, Slot 0) =  0 dB (0x22): +21.54 dB low-noise path, never clips early.
-     * Input Trim is applied purely in lossless 32-bit float after hdr_adc_step(). */
+    /* Dual-ADC HDR mode locks both AK4619VN analog PGAs at 0 dB:
+     *   ADC1 (Reg 0x04, Slot 2) = 0 dB (0x22): full ~+12.3 dBu unclipped analog headroom.
+     *   ADC2 (Reg 0x05, Slot 0) = 0 dB (0x22): +21.545 dB external low-noise preamp (quiet passages).
+     * Input Trim is applied in float relative to 0 dB (HDR_ADC_REF_DB = 0.0 dB). */
     (void)step;
-    if (g_last_adc_reg == 0x42u) return;
-    g_last_adc_reg = 0x42u;
-    (void)i2c_write_reg(0x10u, 0x04u, 0x44u);
+    if (g_last_adc_reg == 0x22u) return;
+    g_last_adc_reg = 0x22u;
+    (void)i2c_write_reg(0x10u, 0x04u, 0x22u);
     (void)i2c_write_reg(0x10u, 0x05u, 0x22u);
 }
 

@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "openrig-core"
-version = "1.33.3"
+version = "1.35.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -2294,9 +2294,17 @@ dependencies = [
 name = "openrig-nam"
 version = "1.1.0"
 dependencies = [
- "openrig-audio",
- "serde",
  "serde_json",
+]
+
+[[package]]
+name = "openrig-tone3000"
+version = "1.0.0"
+dependencies = [
+ "openrig-core",
+ "pod-tone3000",
+ "serde_json",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

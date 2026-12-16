@@ -1,11 +1,11 @@
 //! The shared OpenRig mapping UI (`openrig_core::mapping`) wired to this app's targets, MIDI
-//! router and intents: right-click Keyboard / MIDI menus, mapping badges and the Keys / MIDI pills.
+//! router and intents: right-click Keyboard / MIDI menus, mapping badges and the Controllers panel.
 
 use crate::intent::Intent;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use openrig_core::mapping::{
-    attach_mapping_menu, device_memory_full_prompt, shared_control_prompt, SharedControlChoice, SharedControlPrompt, manual_midi_dialog, mapping_pills_with_section, DeviceMidiMemory, MidiMenuSection, ManualMidi, ManualMidiDialog,
+    attach_mapping_menu, device_memory_full_prompt, shared_control_prompt, SharedControlChoice, SharedControlPrompt, manual_midi_dialog, DeviceMidiMemory, MidiMenuSection, ManualMidi, ManualMidiDialog,
     ManualMidiNotes, ManualMidiOutcome, MappingAction, MappingInfo, MappingRow, MappingSummary, MidiKind, MidiLight, MidiRole, MidiRows, PillAction,
     QuickMap, QuickMaps,
 };
@@ -417,14 +417,39 @@ pub fn shared_prompt(ctx: &egui::Context, midi: Midi, out: &mut Vec<Intent>) {
     }
 }
 
-/// The top bar's "MIDI · <device> (n) · k/64 on pedal" and "Keys (n)" pills (the pedal part while
-/// `pedal` is connected). Only ToneX One mappings are listed: the controller's file may also hold
-/// OpenRig for POD HD Pro mappings, which stay in it untouched. `pressed` = the control just
-/// pressed on the controller, highlighted in the list.
-/// The Keys and MIDI pills. `pedal`: the map shown is the pedal's (its memory applies);
-/// `section`: the app's own part of the MIDI menu ([`super::controllers_menu`]).
-pub fn pills(ui: &mut egui::Ui, device: Option<&str>, midi: Midi, pressed: Option<Control>, pedal: bool, section: Option<MidiMenuSection>, out: &mut Vec<Intent>) {
-    let km = crate::key_map::current(ui.ctx());
+/// What the Controllers button sums up: the controller (named while connected), its ToneX One
+/// mappings and the keyboard keys.
+pub fn status<'a>(ctx: &egui::Context, device: Option<&'a str>, midi: Midi) -> openrig_core::controllers::ControllersStatus<'a> {
+    openrig_core::controllers::ControllersStatus {
+        midi_device: device,
+        midi_connected: controller_connected(ctx),
+        midi_mappings: midi.map_or(0, |r| r.map().mappings.iter().filter(|m| m.target.is_tonex()).count()),
+        keys: crate::key_map::current(ctx).map_or(0, |d| d.mappings.len()),
+    }
+}
+
+/// Core's Controllers panel while `open`, with this app's lists: the MIDI controller with its
+/// mappings ("k/64 on pedal" while `pedal` is connected), Bluetooth (`bt`) and the keyboard keys.
+/// Only ToneX One mappings are listed: the controller's file may also hold OpenRig for POD HD Pro
+/// mappings, which stay in it untouched. `pressed` = the control just pressed on the controller,
+/// highlighted in the list. `pedal`: the map shown is the pedal's (its memory applies);
+/// `section`: the app's own part of the MIDI list ([`super::controllers_menu`]).
+#[allow(clippy::too_many_arguments)]
+pub fn panel(
+    ctx: &egui::Context,
+    open: &mut bool,
+    bt: Option<&openrig_midi::bluetooth::Bluetooth>,
+    device: Option<&str>,
+    midi: Midi,
+    pressed: Option<Control>,
+    pedal: bool,
+    section: Option<MidiMenuSection>,
+    out: &mut Vec<Intent>,
+) {
+    if !*open {
+        return;
+    }
+    let km = crate::key_map::current(ctx);
     let keys: Vec<(MappingRow, Target)> = km
         .as_ref()
         .map(|d| {
@@ -441,7 +466,7 @@ pub fn pills(ui: &mut egui::Ui, device: Option<&str>, midi: Midi, pressed: Optio
         .map(|m| {
             let action = match &m.target {
                 Target::TonexFxParam { block, pidx } => {
-                    if let Some(sname) = super::knob_menu::setting_name(ui.ctx(), *block, *pidx) {
+                    if let Some(sname) = super::knob_menu::setting_name(ctx, *block, *pidx) {
                         let base = m.target.label();
                         let prefix = base.split(" · ").next().unwrap_or(&base);
                         format!("{prefix} · {sname}")
@@ -454,7 +479,7 @@ pub fn pills(ui: &mut egui::Ui, device: Option<&str>, midi: Midi, pressed: Optio
             (MappingRow { trigger: short(m.control), action }, m.target.clone())
         })
         .collect();
-    let connected = controller_connected(ui.ctx());
+    let connected = controller_connected(ctx);
     let summary = MappingSummary {
         keys: keys.iter().map(|(r, _)| r.clone()).collect(),
         midi_device: device.map(|d| if connected { d.to_string() } else { format!("{d} (not connected)") }),
@@ -463,7 +488,7 @@ pub fn pills(ui: &mut egui::Ui, device: Option<&str>, midi: Midi, pressed: Optio
         midi_displays: midi.is_some(),
     };
     let memory = midi.filter(|_| pedal).map(|r| {
-        let all = pedal_memory(r.map(), pedal_fw(ui.ctx()));
+        let all = pedal_memory(r.map(), pedal_fw(ctx));
         let stored = r.map().mappings.iter().zip(all.stored).filter(|(m, _)| m.target.is_tonex()).map(|(_, s)| s).collect();
         DeviceMidiMemory { stored, ..all }
     });
@@ -505,15 +530,21 @@ pub fn pills(ui: &mut egui::Ui, device: Option<&str>, midi: Midi, pressed: Optio
             .collect(),
         picked: None,
     };
-    let picked = mapping_pills_with_section(
-        ui,
+    let shown_panel = openrig_core::controllers::show_controllers_panel(
+        ctx,
+        open,
         &summary,
         memory.as_ref(),
         Some(&mut extra),
         Some(&mut by_value_edit),
         midi.is_some().then_some(&mut quick),
         section,
+        bt,
     );
+    if shown_panel.start_bluetooth {
+        out.push(Intent::BluetoothStart);
+    }
+    let picked = shown_panel.picked;
     if let Some((i, channel)) = quick.picked {
         out.push(Intent::MidiQuickSetup { setup: QuickSetup::ALL[i], channel: channel.unwrap_or(ANY_CHANNEL) });
     }

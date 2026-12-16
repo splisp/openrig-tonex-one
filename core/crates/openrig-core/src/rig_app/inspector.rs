@@ -170,6 +170,7 @@ fn tempo_div_label(d: TempoDiv) -> &'static str {
         TempoDiv::Eighth => "1/8",
         TempoDiv::TripletEighth => "1/8t",
         TempoDiv::Half => "1/2",
+        TempoDiv::Sixteenth => "1/16",
     }
 }
 
@@ -265,6 +266,7 @@ fn parse_fx_family(name: &str) -> Option<openrig_fx::block::Family> {
         "nam" => Some(Family::Nam),
         "cab" => Some(Family::Cab),
         "eq" => Some(Family::Eq),
+        "ext" => Some(Family::Ext),
         "filter" => Some(Family::Filter),
         "mod" => Some(Family::Mod),
         "mod2" => Some(Family::Mod2),
@@ -2909,119 +2911,33 @@ pub fn show_tuner_strip(
     cmds: &mut Vec<DeviceCommand>,
 ) {
     const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    let tuner_col = egui::Color32::from_rgb(65, 225, 235);
     let muted = state
         .footswitch
         .as_ref()
         .map(|f| f.tuner_mute)
         .unwrap_or(true);
-
-    egui::Frame::default()
-        .fill(egui::Color32::from_rgb(22, 28, 34))
-        .stroke(egui::Stroke::new(1.0_f32, tuner_col))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(12, 6))
-        .show(ui, |ui| {
-            crate::adaptive::row(ui, |ui| {
-                let hdr = if muted { "TUNER (MUTED)" } else { "TUNER (LIVE)" };
-                ui.label(RichText::new(hdr).strong().size(11.5).color(tuner_col));
-                ui.add_space(8.0);
-
-                let locked = reading.detected;
-                let cents = reading.cents.round() as i32;
-                let in_tune = locked && cents.abs() <= 4;
-                let note_str = if locked {
-                    let note = NOTES[(reading.midi_note as usize) % 12];
-                    let oct = (reading.midi_note as i32 / 12) - 1;
-                    format!("{note}{oct}")
-                } else {
-                    "--".into()
-                };
-                let note_col = if in_tune {
-                    theme::OK
-                } else if locked {
-                    theme::TEXT
-                } else {
-                    theme::MUTED
-                };
-                ui.add_sized(
-                    [44.0, 20.0],
-                    egui::Label::new(
-                        RichText::new(note_str)
-                            .strong()
-                            .monospace()
-                            .size(18.0)
-                            .color(note_col),
-                    ),
-                );
-
-                // Visual chromatic cents bar (-50..+50c) with green center tick & live needle dot.
-                let bar_w = ui.available_width().min(220.0).max(120.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(bar_w, 16.0), egui::Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(
-                    rect,
-                    egui::CornerRadius::same(4),
-                    egui::Color32::from_rgb(16, 18, 24),
-                );
-                let cx = rect.center().x;
-                p.line_segment(
-                    [egui::pos2(cx, rect.top() + 1.0), egui::pos2(cx, rect.bottom() - 1.0)],
-                    egui::Stroke::new(1.5_f32, theme::OK),
-                );
-                if locked {
-                    let frac = (reading.cents / 50.0).clamp(-1.0, 1.0);
-                    let nx = cx + frac * (rect.width() * 0.46);
-                    let ncol = if in_tune {
-                        theme::OK
-                    } else if cents.abs() <= 15 {
-                        theme::WARN
-                    } else {
-                        theme::ERR
-                    };
-                    p.circle_filled(egui::pos2(nx, rect.center().y), 5.5, ncol);
-                }
-                p.rect_stroke(
-                    rect,
-                    egui::CornerRadius::same(4),
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(55, 62, 72)),
-                    egui::StrokeKind::Inside,
-                );
-
-                let cents_txt = if !locked {
-                    "Pluck a string...".to_string()
-                } else if in_tune {
-                    format!("{cents:+}c · IN TUNE ({:.1} Hz)", reading.freq_hz)
-                } else if cents < 0 {
-                    format!("{cents:+}c · FLAT (tune up)")
-                } else {
-                    format!("{cents:+}c · SHARP (tune down)")
-                };
-                ui.label(
-                    RichText::new(cents_txt)
-                        .monospace()
-                        .size(11.5)
-                        .color(if in_tune { theme::OK } else { theme::MUTED }),
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Exit Tuner").clicked() {
-                        cmds.push(DeviceCommand::SetTuner(false));
-                    }
-                    if state.footswitch.is_some() {
-                        let mut m = muted;
-                        if ui
-                            .checkbox(&mut m, "Mute")
-                            .on_hover_text("Mute output while tuning")
-                            .changed()
-                        {
-                            cmds.push(DeviceCommand::SetTunerMute(m));
-                        }
-                    }
-                });
-            });
-        });
+    let note = if reading.detected {
+        let name = NOTES[(reading.midi_note as usize) % 12];
+        let oct = (reading.midi_note as i32 / 12) - 1;
+        format!("{name}{oct}")
+    } else {
+        String::new()
+    };
+    let readout = crate::rig::toolbar::TunerReadout {
+        locked: reading.detected,
+        note,
+        cents: reading.cents.round() as i32,
+        freq_hz: reading.detected.then_some(reading.freq_hz),
+        muted,
+        can_mute: state.footswitch.is_some(),
+    };
+    let resp = crate::rig::toolbar::tuner_bar(ui, &readout);
+    if resp.exit {
+        cmds.push(DeviceCommand::SetTuner(false));
+    }
+    if resp.toggle_mute {
+        cmds.push(DeviceCommand::SetTunerMute(!muted));
+    }
 }
 
 /// Full 3-track Looper card (via `views::looper_panel`) when `state.looper` is present, or

@@ -8,6 +8,8 @@ pub mod quick_setup;
 pub mod resample;
 pub mod router;
 pub mod tonex;
+pub mod tonex_backup;
+pub mod tonex_flash;
 pub mod tonex_models;
 pub mod tonex_out;
 pub mod tonex_tempo;

@@ -129,7 +129,7 @@ Editor only (listed because it feeds what controllers show):
 | `0x65` | HELLO_REPLY | see below | after `HELLO` | v1.3.46 |
 | `0x5D` | PARAM | `<param> <value>` | a parameter changed on the pedal | v1.3.46 |
 | `0x5E` | PRESET | `<slot>` | a preset was selected on the pedal | v1.3.46 |
-| `0x77` | PARAMS | `<first=14> <count=28> <values...>` (23 before v1.3.51) | after `PARAMS_GET`, and after a preset change | v1.3.46 |
+| `0x77` | PARAMS | `<first=14> <count=31> <values...>` (23 before v1.3.51, 28 to v1.3.59, 30 to v1.3.69) | after `PARAMS_GET`, and after a preset change | v1.3.46 |
 | `0x66` | PRESETS | see below | after `PRESETS_GET`, and after a preset is renamed or cleared | v1.3.46 |
 | `0x70` | BLOCKS | see below | after `BLOCKS_GET`, and after a preset change | v1.3.46 |
 | `0x71` | BLOCK | one block record (8 bytes, below) | a block changed on the pedal | v1.3.46 |
@@ -181,8 +181,8 @@ keep-alive.
 
 ### 4.3 Parameters: SET_PARAM (`0x26`), PARAM (`0x5D`), PARAMS_GET / PARAMS (`0x2D` / `0x77`)
 
-The 23 pedal parameters below. Ids are the CC numbers older firmware used, so mappings and old
-charts read the same. Values are `0`–`127`.
+The pedal parameters below (31 from firmware v1.3.70). Ids are the CC numbers older firmware used,
+so mappings and old charts read the same. Values are `0`–`127`.
 
 | Id | Parameter | Value |
 |---|---|---|
@@ -214,6 +214,9 @@ charts read the same. Values are `0`–`127`.
 | 39 | USB output per preset (v1.3.51) | 64–127 this preset keeps its own mode, 0–63 Global |
 | 40 | Headphones per preset (v1.3.51) | 64–127 this preset keeps its own mode, 0–63 Global |
 | 41 | Mix in computer playback (v1.3.51) | 64–127 on (default): what the computer plays is heard on the headphones / line out |
+| 42 | Output Limiter (v1.3.60) | 64–127 on: a stereo-linked peak limiter after the master volume, for all presets |
+| 43 | Output Limiter ceiling (v1.3.60) | 0–127 = −12.7 to 0.0 dBFS in 0.1 dB steps (117 = −1.0 dB, the default) |
+| 44 | Pedal Lock (v1.3.70) | 0–42 off, 43–85 the knobs and ALT do nothing, 86–127 the knobs, ALT and the footswitch do nothing. Reported as 0 / 64 / 127. Kept in flash. Unlocking on the pedal (hold ALT 3 s) reports 0 |
 
 **Output modes (v1.3.51).** Each preset, per output, follows one shared **Global** value or keeps
 its **own** mode. Setting 37 / 38 while the preset follows Global changes the Global value (every
@@ -231,6 +234,12 @@ F0 7D 4E 32 77 0E 17 <23 values, id 14 first> F7
 
 Unknown ids are ignored. Coalesce knob and fader moves: send at most one `SET_PARAM` per parameter
 every 10 ms, and always send the final value.
+
+**Pedal Lock (v1.3.70).** For a pedal played only over MIDI: your own commands (and the editor, and
+the pedal's own MIDI mappings) still change everything; only the pedal's knobs, ALT and (at 86–127)
+footswitch stop. A touched locked control blinks the four lights red. Holding ALT for 3 seconds
+unlocks on the pedal (the lights blink green) and sends `PARAM 44 0`. The pedal keeps the value
+across power cycles; read it from `PARAMS` rather than storing it yourself.
 
 ### 4.4 Presets: SELECT_PRESET (`0x27`), PRESET (`0x5E`), PRESETS_GET / PRESETS (`0x2A` / `0x66`)
 
@@ -410,3 +419,7 @@ host  F0 7D 4E 32 29 05 F7                                                SUBSCR
   controller sees such a switch as a `BLOCK` record (`0x71`) with the new model and its settings.
   The type switch and the memory itself (`0x18`–`0x1A`, answers `0x1B`–`0x1D`) are editor only
   (`ERROR` 2 from other roles). Nothing new for controllers to send.
+- firmware v1.3.60 (still 1.0): parameters 42 / 43, the Output Limiter and its ceiling; `PARAMS`
+  carries 30 values.
+- firmware v1.3.70 (still 1.0): parameter 44, Pedal Lock; `PARAMS` carries 31 values. Read
+  `count`, as always, rather than assuming it.

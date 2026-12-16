@@ -19,6 +19,7 @@ use std::path::Path;
 #[cfg(target_os = "android")]
 pub mod http;
 pub mod motion;
+pub(crate) mod net;
 pub mod prompt;
 pub mod vault;
 pub mod window;

@@ -23,6 +23,7 @@ enum {
     TEMPO_EIGHTH   = 3,
     TEMPO_TRIPLET8 = 4,
     TEMPO_HALF     = 5,
+    TEMPO_SIXTEENTH = 6, /* v1.3.69 (#36); older firmware reads it as Free */
     TEMPO_DIV_COUNT
 };
 
@@ -82,6 +83,7 @@ static inline float tempo_div_ms(uint8_t div, uint16_t bpm_x10) {
     case TEMPO_EIGHTH:   return q * 0.5f;
     case TEMPO_TRIPLET8: return q * (1.0f / 3.0f);
     case TEMPO_HALF:     return q * 2.0f;
+    case TEMPO_SIXTEENTH: return q * 0.25f;
     default:             return q;
     }
 }

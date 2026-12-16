@@ -201,6 +201,9 @@ pub fn encode_render_buffer(
 /// Converts gain in decibels to linear multiplier (`0.0 dB` -> `1.0`, supports up to `+24.0 dB` boost).
 #[inline]
 pub fn db_to_linear(db: f32) -> f32 {
+    if db.is_nan() {
+        return 0.0;
+    }
     let clamped = db.clamp(-60.0, 24.0);
     if clamped <= -59.9 {
         0.0

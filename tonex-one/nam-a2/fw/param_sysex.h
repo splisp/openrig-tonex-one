@@ -61,8 +61,18 @@ enum {
     /* v1.3.60 global Output Limiter (GitHub #46): stereo-linked peak limiter before output clip */
     PARAM_OUT_LIM_EN = 42,      /* >= 64: enabled (global, persisted in header sector) */
     PARAM_OUT_LIM_CEIL = 43,    /* 0..127 -> -12.7..0.0 dBFS in 0.1 dB steps (default 117 = -1.0 dB) */
-    PARAM_FIRST = PARAM_GAIN, PARAM_LAST = PARAM_OUT_LIM_CEIL
+    /* v1.3.70 Pedal Lock (chadt927): the pedal's own controls do nothing, for a pedal run from MIDI */
+    PARAM_PEDAL_LOCK = 44,      /* < 43 off, < 86 knobs + ALT, else knobs + ALT + footswitch (persisted) */
+    PARAM_FIRST = PARAM_GAIN, PARAM_LAST = PARAM_PEDAL_LOCK
 };
+
+/* Pedal Lock 0..2 <-> PARAM_PEDAL_LOCK value (the value reported reads back as the same level). */
+static inline uint8_t param_pedal_lock_from_value(uint8_t v) {
+    return (v < 43u) ? 0u : ((v < 86u) ? 1u : 2u);
+}
+static inline uint8_t param_pedal_lock_value(uint8_t lock) {
+    return (lock == 0u) ? 0u : ((lock == 1u) ? 64u : 127u);
+}
 
 /* Footswitch mode 0..4 (A/B, Stomp, Extended Cycle, Looper, Pedalboard) <-> PARAM_STOMP_MODE value.
  * The value reported is one that reads back as the same mode. */

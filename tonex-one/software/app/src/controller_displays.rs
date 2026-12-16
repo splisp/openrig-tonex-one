@@ -72,6 +72,11 @@ impl Displays {
         self.out.get_or_insert_with(|| MidiOut::start("openrig-displays", PortFilter::default().exclude_containing("ToneX One"), waker))
     }
 
+    /// Whether any output is enabled (so the caller skips cloning display strings every frame when idle).
+    pub fn has_enabled_outputs(&self) -> bool {
+        self.settings.outputs.iter().any(|o| o.enabled)
+    }
+
     /// Whether any output wants the mapped buttons' lights (so the caller only builds them then).
     pub fn wants_lights(&self) -> bool {
         self.settings.outputs.iter().any(|o| o.enabled && o.lights)

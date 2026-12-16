@@ -14,6 +14,30 @@ pub fn toolbar<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) ->
         .inner
 }
 
+/// How tall a toolbar button is (its text plus padding).
+pub fn button_height(ui: &egui::Ui) -> f32 {
+    let text = ui.fonts(|f| f.row_height(&egui::FontId::proportional(12.0)));
+    (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+/// A row of toolbar items that wraps, every item on one centre line: the row is as tall as a
+/// button from the start, so it doesn't grow under the items already placed (which left the
+/// first ones higher than the later ones).
+pub fn row<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal_wrapped(|ui| {
+        ui.set_row_height(button_height(ui));
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// Items kept together in a [`row`] (they never wrap apart), centred on the row's line like
+/// the rest: a plain `ui.horizontal` there is a button-and-a-bit lower.
+pub fn group<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let size = egui::vec2(ui.available_size_before_wrap().x, button_height(ui));
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add_contents).inner
+}
+
 /// A toolbar button: bold text in `color`.
 pub fn pill(ui: &mut egui::Ui, label: &str, color: Color32) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(label).strong().size(11.5).color(color)))
@@ -94,7 +118,7 @@ pub fn tuner_bar(ui: &mut egui::Ui, t: &TunerReadout) -> TunerBarResponse {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 6))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            crate::adaptive::row(ui, |ui| {
                 let hdr = RichText::new(if t.muted { "TUNER (MUTED)" } else { "TUNER (LIVE)" }).strong().size(11.5).color(CYAN);
                 if t.can_mute {
                     let hover = if t.muted { "The output is muted while you tune · click: hear the guitar while tuning" } else { "You hear the guitar while tuning · click: mute the output while tuning" };

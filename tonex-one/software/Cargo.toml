@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/pod-store", "crates/pod-device", "crates/pod-midi", "crates/tonex-sdp", "crates/openrig-driver-tonex-one", "app", "android"]
+members = ["crates/pod-store", "crates/pod-device", "crates/pod-midi", "crates/tonex-sdp", "crates/openrig-driver-tonex-one", "app"]
 
 [workspace.package]
 edition = "2021"
-version = "1.4.96"
+version = "1.5.15"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -12,6 +12,7 @@ pod-store = { path = "crates/pod-store" }
 pod-device = { path = "crates/pod-device" }
 pod-midi = { path = "crates/pod-midi" }
 pod-tone3000 = { path = "../../core/crates/pod-tone3000" }
+openrig-tone3000 = { path = "../../core/crates/openrig-tone3000" }
 tonex-sdp = { path = "crates/tonex-sdp" }
 openrig-audio = { path = "../../core/crates/openrig-audio" }
 openrig-core = { path = "../../core/crates/openrig-core" }
@@ -26,6 +27,7 @@ anyhow = "1"
 
 [profile.release]
 lto = "thin"
+# One codegen unit: smaller and faster code (v1.5.8 dropped it and the exe grew 445 KB).
 codegen-units = 1
 opt-level = 3
 
@@ -35,3 +37,5 @@ opt-level = 2
 [patch.crates-io]
 # Android Mali/MediaTek GPU crisp font rendering (#38): use highp float on GLES when supported.
 egui_glow = { path = "../../core/vendor/egui_glow-0.31.1" }
+# WinMM: requeue sysex buffers off the input callback (a vanished device deadlocked all MIDI). See core/vendor/midir-0.10.4/PATCH.md.
+midir = { path = "../../core/vendor/midir-0.10.4" }

@@ -202,6 +202,9 @@ pub enum UiExtra {
     /// Slopes of the cab's Low / High Cut (knobs p0 / p1), stored in the mic setup's flags
     /// ([`crate::dsp::cab::CabMic::lo_slope`]).
     CabCutSlopes,
+    /// The Shimmer Plate's interval (+1 octave, +5th, both, -1 octave), stored in
+    /// [`crate::block::ToneCfg::rev_ext`] ([`crate::block::SHIMMER_INTERVALS`]).
+    ShimmerInterval,
 }
 
 /// What a model's card shows besides its four knobs.

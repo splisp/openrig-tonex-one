@@ -412,14 +412,14 @@ impl Layer {
             }
             mode => {
                 let sec = self.secondary.as_ref().expect("gated layers have a secondary activation");
-                let cols = self.z[..n * 2 * b].chunks_exact(2 * b).zip(self.a[..n * b].chunks_exact_mut(b));
-                for (zc, ac) in cols {
-                    for c in 0..b {
-                        let (top, gate) = (zc[c], sec.eval(zc[b + c], c));
-                        let act = self.act.eval(top, c);
-                        ac[c] = if mode == Gating::Gated { act * gate } else { gate * act + (1.0 - gate) * top };
-                    }
-                }
+                apply_gated(
+                    &self.z[..n * 2 * b],
+                    &mut self.a[..n * b],
+                    b,
+                    &self.act,
+                    sec,
+                    mode == Gating::Gated,
+                );
                 &mut self.a[..n * b]
             }
         };
@@ -541,6 +541,88 @@ impl LayerArray {
     /// Residual output of the last layer.
     fn layer_out(&self) -> &[f32] {
         &self.bufs[self.layers.len() % 2]
+    }
+}
+
+/// Hoisted gated/blended activation over `(n, 2*b)` -> `(n, b)`.
+/// Specialises common `(primary, secondary)` pairs so LLVM vectorises the channel loop without
+/// per-sample enum dispatch or libm calls.
+fn apply_gated(z: &[f32], out: &mut [f32], b: usize, act: &Activation, sec: &Activation, gated: bool) {
+    use crate::nn::activation::{fast_tanh, sigmoid, tanh};
+    let cols = z.chunks_exact(2 * b).zip(out.chunks_exact_mut(b));
+    match (act, sec, gated) {
+        (Activation::Tanh, Activation::Sigmoid, true) => {
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    ac[c] = tanh(top[c]) * sigmoid(gate[c]);
+                }
+            }
+        }
+        (Activation::Tanh, Activation::Sigmoid, false) => {
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    let t = top[c];
+                    let g = sigmoid(gate[c]);
+                    ac[c] = g * tanh(t) + (1.0 - g) * t;
+                }
+            }
+        }
+        (Activation::FastTanh, Activation::Sigmoid, true) => {
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    ac[c] = fast_tanh(top[c]) * sigmoid(gate[c]);
+                }
+            }
+        }
+        (Activation::FastTanh, Activation::Sigmoid, false) => {
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    let t = top[c];
+                    let g = sigmoid(gate[c]);
+                    ac[c] = g * fast_tanh(t) + (1.0 - g) * t;
+                }
+            }
+        }
+        (Activation::LeakyReLU(s), Activation::Sigmoid, true) => {
+            let s = *s;
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    let t = top[c];
+                    let a = if t > 0.0 { t } else { s * t };
+                    ac[c] = a * sigmoid(gate[c]);
+                }
+            }
+        }
+        (Activation::ReLU, Activation::Sigmoid, true) => {
+            for (zc, ac) in cols {
+                let (top, gate) = zc.split_at(b);
+                for c in 0..b {
+                    let t = top[c];
+                    ac[c] = if t > 0.0 { t } else { 0.0 } * sigmoid(gate[c]);
+                }
+            }
+        }
+        (_, _, true) => {
+            for (zc, ac) in cols {
+                for c in 0..b {
+                    ac[c] = act.eval(zc[c], c) * sec.eval(zc[b + c], c);
+                }
+            }
+        }
+        (_, _, false) => {
+            for (zc, ac) in cols {
+                for c in 0..b {
+                    let top = zc[c];
+                    let gate = sec.eval(zc[b + c], c);
+                    ac[c] = gate * act.eval(top, c) + (1.0 - gate) * top;
+                }
+            }
+        }
     }
 }
 

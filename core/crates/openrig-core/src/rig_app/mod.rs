@@ -965,6 +965,7 @@ impl RigApp {
             Vec::new();
         let mut pending_inspector_actions: Vec<InspectorAction> = Vec::new();
         let mut pending_sidebar_files: Vec<SidebarFileAction> = Vec::new();
+        #[cfg(feature = "files")]
         let mut pending_finish_saves: Vec<PathBuf> = Vec::new();
         let mut open_t3k: Option<(bool, Option<u32>)> = None;
 
@@ -2570,6 +2571,7 @@ impl RigApp {
                         });
                         #[cfg(not(feature = "files"))]
                         {
+                            let _ = suggested_name;
                             shell.error = Some("File dialogs are not enabled in this build".into());
                         }
                     }

@@ -1,5 +1,5 @@
 //! The "more" sheet of touch screens (the ⋯ in the top bar): what the desktop keeps in its top
-//! and status bars but a phone or tablet has no room or no hover for. The MIDI controller, Stage
+//! and status bars but a phone or tablet has no room or no hover for. The Controllers panel, Stage
 //! view, the firmware, reconnecting, updates, support & about, the interface size, and the
 //! "Updates | by askit.fun" links.
 
@@ -9,7 +9,7 @@ use openrig_core::layout::Layout;
 use openrig_core::CoreShell;
 
 use super::panes::Chrome;
-use super::top_bar::{self, MidiBar};
+use super::top_bar::MidiBar;
 use crate::intent::Intent;
 use crate::theme;
 use crate::tonex::{TonexIntent, TonexManager};
@@ -46,13 +46,14 @@ pub fn show(
             .unwrap_or_else(|| "ToneX One not connected (plug it in over USB-C)".into());
         ui.label(RichText::new(pedal).size(12.5).color(if connected { theme::OK } else { theme::MUTED }));
 
-        adaptive::sheet_heading(ui, "MIDI controller");
-        ui.horizontal_wrapped(|ui| top_bar::midi_pills(ui, midi, controllers, connected, out));
-        let bt_label = openrig_core::bluetooth_panel::header_text(
-            controllers.and_then(|c| c.bluetooth).map(|b| b.state()),
-        );
-        if adaptive::sheet_button(ui, layout, &bt_label).clicked() {
-            out.push(Intent::OpenBluetooth);
+        // One row for every controller: it opens the Controllers panel (MIDI, Bluetooth, keys).
+        adaptive::sheet_heading(ui, "Controllers");
+        let st = super::midi_menu::status(ctx, midi.map(|(name, _, _)| name), midi.and_then(|(_, r, _)| r));
+        let bt = controllers.and_then(|c| c.bluetooth).map(|b| b.state());
+        let (text, live) = openrig_core::controllers::button_text(&st, bt, false);
+        let text = RichText::new(text).color(if live { theme::OK } else { theme::TEXT });
+        if adaptive::sheet_button(ui, layout, text).clicked() {
+            out.push(Intent::OpenControllers);
             done = true;
         }
 

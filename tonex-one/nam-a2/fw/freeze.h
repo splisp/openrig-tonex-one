@@ -1,6 +1,7 @@
-/* SDRAM Audio Freeze (EHX Freeze / Gamechanger Plus Pedal style endless chord sustain).
+/* SDRAM Audio Freeze (Gamechanger Plus / EHX Freeze style endless chord sustain): a grain cloud
+ * replays the ringing part of the last strum (attack skipped, decay flattened), see freeze.c.
  *
- * Uses 64 KB in external SDRAM (live capture ring + frozen snapshot, zero DTCM audio buffers).
+ * Uses ~800 KB of external SDRAM (3 mono capture rings + level history, zero DTCM audio buffers).
  * Assignable to any of the 10 FX slots via FXCAT_FREEZE (12).
  *   sub_model 0 = Latch (rising edge toggles freeze ON/OFF; second press fades out)
  *   sub_model 1 = Momentary (holds while trigger is held >= 64; fades out on release)
@@ -8,6 +9,8 @@
  *   p[1] = Rise / Fade-In (5..1500 ms)
  *   p[2] = Fall / Fade-Out (20..3000 ms)
  *   p[3] = Tone / Damping (warm dark pad .. full bright)
+ *   motion_cc (the preset's fx_tone.frz_motion_cc): 0 = default (25 %), 1..127 = 0..100 %,
+ *     from still (like a held chord) to a lush, chorus-like swirl
  */
 #ifndef TONEX_FREEZE_H
 #define TONEX_FREEZE_H
@@ -28,6 +31,6 @@ int  freeze_is_active(void);
 /* 1 while the trigger is held (the Feedbacker's Hold uses the same trigger). */
 int  freeze_trigger_held(void);
 
-void freeze_process(float l[48], float r[48], const fx_block_t *b);
+void freeze_process(float l[48], float r[48], const fx_block_t *b, uint8_t motion_cc);
 
 #endif /* TONEX_FREEZE_H */

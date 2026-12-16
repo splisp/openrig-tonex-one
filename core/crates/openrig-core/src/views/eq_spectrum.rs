@@ -25,14 +25,46 @@ pub const FALL_DB_PER_S: f32 = 36.0;
 /// Without a frame for this long the display fades out (the device stopped sending).
 const STALE_S: f64 = 0.6;
 
+struct BandTables {
+    edge_hz: [f32; BANDS + 1],
+    edge_ln: [f32; BANDS + 1],
+    center_hz: [f32; BANDS],
+}
+
+fn band_tables() -> &'static BandTables {
+    static TABLES: std::sync::OnceLock<BandTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut edge_hz = [0.0f32; BANDS + 1];
+        let mut edge_ln = [0.0f32; BANDS + 1];
+        let mut center_hz = [0.0f32; BANDS];
+        for k in 0..=BANDS {
+            let hz = 20.0 * 1000.0_f32.powf(k as f32 / BANDS as f32);
+            edge_hz[k] = hz;
+            edge_ln[k] = hz.ln();
+        }
+        for k in 0..BANDS {
+            center_hz[k] = 20.0 * 1000.0_f32.powf((k as f32 + 0.5) / BANDS as f32);
+        }
+        BandTables { edge_hz, edge_ln, center_hz }
+    })
+}
+
 /// Lower edge of band `k` (k = BANDS is the top edge, 20 kHz).
 pub fn band_edge_hz(k: usize) -> f32 {
-    20.0 * 1000.0_f32.powf(k as f32 / BANDS as f32)
+    if k <= BANDS {
+        band_tables().edge_hz[k]
+    } else {
+        20.0 * 1000.0_f32.powf(k as f32 / BANDS as f32)
+    }
 }
 
 /// Centre of band `k` on the log axis.
 pub fn band_center_hz(k: usize) -> f32 {
-    20.0 * 1000.0_f32.powf((k as f32 + 0.5) / BANDS as f32)
+    if k < BANDS {
+        band_tables().center_hz[k]
+    } else {
+        20.0 * 1000.0_f32.powf((k as f32 + 0.5) / BANDS as f32)
+    }
 }
 
 /// Which signals the EQ panel shows live.
@@ -167,10 +199,13 @@ pub fn level_norm(db: f32) -> f32 {
 /// Energy of the frame's bands between `lo_hz` and `hi_hz` (bands cut by the edges count by
 /// their share of the band on the log axis), in dBFS.
 pub fn band_level(levels: &[f32; BANDS], lo_hz: f32, hi_hz: f32) -> f32 {
+    let edge_ln = &band_tables().edge_ln;
+    let lo_ln = lo_hz.ln();
+    let hi_ln = hi_hz.ln();
     let mut p = 0.0_f64;
     for (k, db) in levels.iter().enumerate() {
-        let (b0, b1) = (band_edge_hz(k).ln(), band_edge_hz(k + 1).ln());
-        let share = ((b1.min(hi_hz.ln()) - b0.max(lo_hz.ln())) / (b1 - b0)).clamp(0.0, 1.0);
+        let (b0, b1) = (edge_ln[k], edge_ln[k + 1]);
+        let share = ((b1.min(hi_ln) - b0.max(lo_ln)) / (b1 - b0)).clamp(0.0, 1.0);
         if share > 0.0 && *db > FLOOR_DB {
             p += share as f64 * 10f64.powf(*db as f64 / 10.0);
         }
@@ -224,12 +259,25 @@ pub(crate) fn paint_curves(p: &Painter, rect: Rect, s: &Smoothed, show: Spectrum
         pts
     };
     let fill_under = |pts: &[Pos2], col: Color32| {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut mesh = egui::Mesh::default();
+        let bottom = rect.bottom();
+        let uv = egui::epaint::WHITE_UV;
         for seg in pts.windows(2) {
-            if seg[0].y >= rect.bottom() - 0.5 && seg[1].y >= rect.bottom() - 0.5 {
+            if seg[0].y >= bottom - 0.5 && seg[1].y >= bottom - 0.5 {
                 continue;
             }
-            let poly = vec![seg[0], seg[1], pos2(seg[1].x, rect.bottom()), pos2(seg[0].x, rect.bottom())];
-            p.add(Shape::convex_polygon(poly, col, Stroke::NONE));
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.push(egui::epaint::Vertex { pos: seg[0], uv, color: col });
+            mesh.vertices.push(egui::epaint::Vertex { pos: seg[1], uv, color: col });
+            mesh.vertices.push(egui::epaint::Vertex { pos: pos2(seg[1].x, bottom), uv, color: col });
+            mesh.vertices.push(egui::epaint::Vertex { pos: pos2(seg[0].x, bottom), uv, color: col });
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        if !mesh.indices.is_empty() {
+            p.add(Shape::mesh(mesh));
         }
     };
     if show.input() {

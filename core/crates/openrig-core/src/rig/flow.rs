@@ -19,11 +19,18 @@ const ARROW_COL: Color32 = Color32::from_rgb(120, 128, 146);
 /// Side gutters of the PATH A / PATH B lanes, where the split and merge connectors run.
 const PATH_GUTTER: f32 = 22.0;
 /// Hold duration on touch screens before a chain tile arms for drag-reorder.
-/// Shorter than egui's ~500 ms long-touch context menu so holding and sliding reorders,
-/// while an immediate swipe scrolls the parent `ScrollArea` naturally.
+/// Immediate swipes scroll the parent `ScrollArea` naturally.
 const TOUCH_HOLD_SECS: f64 = 0.32;
-/// Finger movement (in logical points) that cancels a pending hold (scroll) or starts moving an armed drag.
+/// Extra stationary hold time after arming drag (~320 ms + 500 ms = 820 ms total) before opening
+/// the block edit/context menu on touch screens, so pausing briefly after pickup never pops the
+/// menu by accident (#41).
+const TOUCH_MENU_GAP_SECS: f64 = 0.50;
+/// Finger movement (in logical points) that cancels a pending hold so quick swipes scroll.
 const TOUCH_MOVE_SLOP: f32 = 8.0;
+/// Generous finger-jitter buffer (in logical points) once a block is picked up: slight natural
+/// finger tremor within this radius still counts as holding still toward the edit menu, whereas
+/// dragging past this threshold commits the reorder drag and cancels the menu completely (#41).
+const TOUCH_DRAG_BUFFER: f32 = 18.0;
 
 #[derive(Clone, Debug)]
 enum TouchDragState {
@@ -37,6 +44,7 @@ enum TouchDragState {
         salt: &'static str,
         block: BlockId,
         origin: egui::Pos2,
+        armed_at: f64,
         moved: bool,
     },
 }
@@ -44,10 +52,12 @@ enum TouchDragState {
 #[derive(Clone, Copy, Default)]
 struct TouchDragFrame {
     touch: bool,
-    /// `(block_id, moved_past_slop)` while touch-drag is armed for this flow.
+    /// `(block_id, moved_past_buffer)` while touch-drag is armed for this flow.
     active: Option<(BlockId, bool)>,
     /// `(block_id, release_pos)` on the frame the finger lifts after moving an armed touch-drag.
     released: Option<(BlockId, egui::Pos2)>,
+    /// `(block_id, menu_pos)` on the frame a stationary hold reaches `TOUCH_HOLD_SECS + TOUCH_MENU_GAP_SECS`.
+    open_menu: Option<(BlockId, egui::Pos2)>,
     /// Pointer position for hover feedback and floating drag ghost.
     pointer_pos: Option<egui::Pos2>,
 }
@@ -90,6 +100,7 @@ fn step_touch_drag(ctx: &egui::Context, salt: &'static str) -> TouchDragFrame {
         touch: true,
         active: None,
         released: None,
+        open_menu: None,
         pointer_pos: pos,
     };
 
@@ -118,9 +129,11 @@ fn step_touch_drag(ctx: &egui::Context, salt: &'static str) -> TouchDragFrame {
                             salt,
                             block,
                             origin,
+                            armed_at: now,
                             moved: false,
                         });
                         frame.active = Some((block, false));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(32));
                     } else {
                         state = Some(TouchDragState::Pending {
                             salt,
@@ -135,19 +148,30 @@ fn step_touch_drag(ctx: &egui::Context, salt: &'static str) -> TouchDragFrame {
                     salt,
                     block,
                     origin,
+                    armed_at,
                     mut moved,
                 } => {
                     if primary_down {
-                        if pos.is_some_and(|p| p.distance(origin) >= TOUCH_MOVE_SLOP) {
+                        if pos.is_some_and(|p| p.distance(origin) >= TOUCH_DRAG_BUFFER) {
                             moved = true;
                         }
-                        state = Some(TouchDragState::Active {
-                            salt,
-                            block,
-                            origin,
-                            moved,
-                        });
-                        frame.active = Some((block, moved));
+                        if !moved && now - armed_at >= TOUCH_MENU_GAP_SECS {
+                            // Finger stayed within the natural tremor buffer for the full extra gap:
+                            // open the block's edit/context menu and disarm drag-reorder cleanly.
+                            frame.open_menu = Some((block, pos.unwrap_or(origin)));
+                        } else {
+                            state = Some(TouchDragState::Active {
+                                salt,
+                                block,
+                                origin,
+                                armed_at,
+                                moved,
+                            });
+                            frame.active = Some((block, moved));
+                            if !moved {
+                                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+                            }
+                        }
                     } else if primary_released {
                         if moved {
                             if let Some(drop_pos) = pos {
@@ -357,7 +381,17 @@ fn block_menu(
 pub fn flow_title_row(ui: &mut egui::Ui, title: &str, extra: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_wrapped(|ui| {
         extra(ui);
-        section(ui, title);
+        // Explicitly wrap long titles inside vertical ScrollAreas so portrait phone screens
+        // never expand content_size.x past the viewport and crop the chain on frame 2+ (#52).
+        ui.add(
+            egui::Label::new(
+                RichText::new(title.to_uppercase())
+                    .size(11.0)
+                    .strong()
+                    .color(theme::MUTED),
+            )
+            .wrap(),
+        );
     });
 }
 
@@ -377,11 +411,12 @@ pub fn flow_blocks_choice(ui: &mut egui::Ui, view: &FlowView) {
     let ctx = ui.ctx().clone();
     let mut active = crate::ui_prefs::flow_active_only(&ctx, view.id_salt);
     let was = active;
-    let hidden = view.blocks.iter().filter(|b| !view.is_active(b)).count();
+    let keep = if active { active_only_keep(&ctx, view, "flow") } else { None };
+    let hidden = view.blocks.iter().filter(|b| !view.is_active(b, keep)).count();
     let all = if active && hidden > 0 { format!("All ({hidden} off)") } else { "All".to_string() };
     crate::widgets::choice_label(ui, "Blocks:");
     crate::widgets::choice(ui, &mut active, true, "Active Only")
-        .on_hover_text("Show only the blocks that are on (and the one selected)");
+        .on_hover_text("Show only the blocks that are on (a block you turn off stays until you pick another)");
     crate::widgets::choice(ui, &mut active, false, &all).on_hover_text("Show every block in the signal flow, on or off");
     if active != was {
         crate::ui_prefs::set_flow_active_only(&ctx, view.id_salt, active);
@@ -416,12 +451,35 @@ pub fn show_signal_flow(ui: &mut egui::Ui, view: &FlowView, host: &mut dyn FlowH
 /// With "Active Only" ([`flow_blocks_choice`]) the blocks that are off are left out.
 pub fn show_signal_flow_with(ui: &mut egui::Ui, view: &FlowView, host: &mut dyn FlowHost, density: FlowDensity) -> FlowMetrics {
     if crate::ui_prefs::flow_active_only(ui.ctx(), view.id_salt) {
-        let (active, hidden) = view.active_only();
+        let keep = active_only_keep(ui.ctx(), view, "flow");
+        let (active, hidden) = view.active_only(keep);
         if hidden > 0 {
             return draw_flow(ui, &active, host, density);
         }
+    } else {
+        forget_active_only_keep(ui.ctx(), view, "flow");
     }
     draw_flow(ui, view, host, density)
+}
+
+fn keep_id(view: &FlowView, scope: &'static str) -> egui::Id {
+    egui::Id::new(("active-only-keep", scope, view.id_salt))
+}
+
+/// The off block "Active Only" keeps drawing in `scope` ("flow", "inspector"): see
+/// [`FlowView::active_only_keep`]. Remembered from frame to frame, so calling it again in the
+/// same frame gives the same answer.
+pub(crate) fn active_only_keep(ctx: &egui::Context, view: &FlowView, scope: &'static str) -> Option<BlockId> {
+    let id = keep_id(view, scope);
+    let prev = ctx.data(|d| d.get_temp::<Option<BlockId>>(id)).flatten();
+    let keep = view.active_only_keep(prev);
+    ctx.data_mut(|d| d.insert_temp(id, keep));
+    keep
+}
+
+/// Active Only is off in `scope`: a block that's off when it comes back on isn't kept.
+pub(crate) fn forget_active_only_keep(ctx: &egui::Context, view: &FlowView, scope: &'static str) {
+    ctx.data_mut(|d| d.remove::<Option<BlockId>>(keep_id(view, scope)));
 }
 
 fn draw_flow(ui: &mut egui::Ui, view: &FlowView, host: &mut dyn FlowHost, density: FlowDensity) -> FlowMetrics {
@@ -435,26 +493,38 @@ fn draw_flow(ui: &mut egui::Ui, view: &FlowView, host: &mut dyn FlowHost, densit
 /// Narrowest a serial tile gets on a phone.
 const COMPACT_CARD_MIN_W: f32 = 96.0;
 
-/// Width of a serial-chain tile: [`CARD_W`], except on a compact (phone) window too narrow for
-/// three of them, where tiles narrow (to no less than [`COMPACT_CARD_MIN_W`]) so three fit a row.
+/// Width of a serial-chain tile: [`CARD_W`], except on a compact (phone) window where tiles
+/// narrow so three fit comfortably when >= [`COMPACT_CARD_MIN_W`], or two fit without ever
+/// overflowing narrow / zoomed portrait viewports (#52).
 fn serial_card_w(avail_w: f32, compact: bool) -> f32 {
     let fits = |w: f32| (((avail_w - BUS_PAD * 2.0) + ARROW_W) / (w + ARROW_W)).floor();
-    if !compact || fits(CARD_W) >= 3.0 {
+    if !compact {
+        return CARD_W;
+    }
+    if fits(CARD_W) >= 3.0 {
         return CARD_W;
     }
     let three = ((avail_w - BUS_PAD * 2.0) - 2.0 * ARROW_W) / 3.0;
     if three >= COMPACT_CARD_MIN_W {
-        three.floor().min(CARD_W)
-    } else {
-        CARD_W
+        return three.floor().min(CARD_W);
     }
+    let two = ((avail_w - BUS_PAD * 2.0) - ARROW_W) / 2.0;
+    two.floor().clamp(80.0, CARD_W)
 }
 
 fn serial(ui: &mut egui::Ui, view: &FlowView, host: &mut dyn FlowHost, d: FlowDensity, tdrag: TouchDragFrame) -> FlowMetrics {
     let (card_h, row_gap) = (d.card_h(), d.row_gap());
     let total_tiles = view.blocks.len() + 2;
-    let avail_w = ui.available_width().max(CARD_W * 2.0 + ARROW_W + BUS_PAD * 2.0);
-    let card_w = serial_card_w(avail_w, crate::layout::get(ui.ctx()).compact());
+    let compact = crate::layout::get(ui.ctx()).compact();
+    let visible_w = ui.clip_rect().width();
+    let raw_w = if visible_w.is_finite() && visible_w > 0.0 {
+        ui.available_width().min(visible_w)
+    } else {
+        ui.available_width()
+    };
+    let min_w = if compact { 200.0 } else { CARD_W * 2.0 + ARROW_W + BUS_PAD * 2.0 };
+    let avail_w = raw_w.max(min_w);
+    let card_w = serial_card_w(avail_w, compact);
     let cols = (((avail_w - BUS_PAD * 2.0) + ARROW_W) / (card_w + ARROW_W)).floor().clamp(2.0, total_tiles as f32) as usize;
     let num_rows = total_tiles.div_ceil(cols);
     let total_h = num_rows as f32 * card_h + (num_rows.saturating_sub(1)) as f32 * row_gap;
@@ -754,8 +824,7 @@ fn block_tile(ui: &mut egui::Ui, rect: egui::Rect, view: &FlowView, b: &BlockTil
     }
 
     let touch_dragged = matches!(tdrag.active, Some((id, _)) if id == b.id);
-    let touch_moving = matches!(tdrag.active, Some((_, true)));
-    let suppress_click = touch_dragged || tdrag.released.is_some();
+    let suppress_click = touch_dragged || tdrag.released.is_some() || tdrag.open_menu.is_some();
 
     if resp.clicked() && !suppress_click {
         host.event(RigEvent::Select(node));
@@ -785,16 +854,23 @@ fn block_tile(ui: &mut egui::Ui, rect: egui::Rect, view: &FlowView, b: &BlockTil
         });
 
     // The shared right-click / long-press menu, on the tile and on its power dot.
-    // Skip attaching context_menu while a touch hold-drag is actively moving so dragging never
-    // collides with egui's ~500 ms touch long-press menu; if a stationary hold opens the menu,
-    // disarm touch-drag immediately so the menu owns the gesture cleanly.
+    // On touch screens, suppress egui's built-in ~500 ms long-press while drag-reorder is armed
+    // so our own wider hold gap (TOUCH_HOLD_SECS + TOUCH_MENU_GAP_SECS = 820 ms within the
+    // TOUCH_DRAG_BUFFER jitter radius) governs when the menu opens (#41).
     let actions = host.block_actions(b.id);
     let info = host.mapping(ui.ctx(), node);
     let chain_actions = host.chain_actions(b.id);
     let mut menu_events = Vec::new();
     let mut chain_events = Vec::new();
     let mut mapping_pick = None;
-    if !(tdrag.touch && touch_moving) {
+    let open_touch_menu = matches!(tdrag.open_menu, Some((id, _)) if id == b.id);
+    if let Some((id, at)) = tdrag.open_menu {
+        if id == b.id {
+            crate::adaptive::open_context_menu(&resp, at);
+        }
+    }
+    let suppress_touch_ctx = tdrag.touch && tdrag.active.is_some() && !open_touch_menu;
+    if !suppress_touch_ctx {
         resp.context_menu(|ui| block_menu(ui, &actions, &chain_actions, info.as_ref(), b.id, &mut menu_events, &mut chain_events, &mut mapping_pick));
         if tdrag.touch && resp.context_menu_opened() {
             clear_touch_drag(ui.ctx());
@@ -806,7 +882,7 @@ fn block_tile(ui: &mut egui::Ui, rect: egui::Rect, view: &FlowView, b: &BlockTil
         if power_resp.clicked() && !suppress_click {
             host.event(RigEvent::Toggle(b.id));
         }
-        if !(tdrag.touch && touch_moving) {
+        if !suppress_touch_ctx {
             power_resp.context_menu(|ui| block_menu(ui, &actions, &chain_actions, info.as_ref(), b.id, &mut menu_events, &mut chain_events, &mut mapping_pick));
         }
     }
@@ -906,11 +982,17 @@ fn arrow(ui: &mut egui::Ui, height: f32) {
 /// A labelled live level bar for a card header ("Guitar In", "Rig Out"), as the INPUT and OUTPUT
 /// cards show it.
 pub fn level_meter(ui: &mut egui::Ui, label: &str, peak: f32, active: bool) {
-    ui.horizontal(|ui| {
+    let add = |ui: &mut egui::Ui| {
         ui.label(egui::RichText::new(label).size(11.0).color(theme::MUTED));
         let (rect, _) = ui.allocate_exact_size(vec2(104.0, 11.0), egui::Sense::hover());
         paint_inline_vu(ui.painter(), rect, peak, active);
-    });
+    };
+    // On phones, paint straight into the card's wrapping header so the meter wraps under the title.
+    if crate::layout::get(ui.ctx()).compact() {
+        add(ui);
+    } else {
+        ui.horizontal(add);
+    }
 }
 
 /// Compact live level bar, as in the IN / OUT tiles.
@@ -1153,5 +1235,124 @@ mod card_width_tests {
             drop_events.contains(&RigEvent::MoveOnto { block: 0, target: 1 }),
             "hold-drag onto Block 1 must emit MoveOnto(0 -> 1), got {drop_events:?}"
         );
+
+        // #41: Staying within the natural finger-jitter buffer (< 18 pt) after pickup must NOT
+        // pop the context menu at 550 ms, and MUST open the menu once the +500 ms gap elapses (~850 ms).
+        let jitter = pos2(tile0.x + 10.0, tile0.y - 6.0); // distance ~11.7 pt < TOUCH_DRAG_BUFFER (18 pt)
+        let _ = run2(
+            5.00,
+            vec![
+                egui::Event::PointerMoved(tile0),
+                egui::Event::PointerButton {
+                    pos: tile0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        let _ = run2(5.35, vec![egui::Event::PointerMoved(tile0)]);
+        assert!(touch_drag_active(&ctx2), "350 ms hold arms drag");
+        let _ = run2(5.60, vec![egui::Event::PointerMoved(jitter)]);
+        assert!(touch_drag_active(&ctx2), "600 ms hold within jitter buffer must keep drag armed, not pop menu yet");
+        let _ = run2(5.90, vec![egui::Event::PointerMoved(jitter)]);
+        assert!(!touch_drag_active(&ctx2), "holding +500 ms past pickup within jitter buffer opens menu & disarms drag");
+    }
+
+    #[test]
+    fn compact_portrait_chain_never_exceeds_viewport_width() {
+        use crate::layout::{Layout, SizeClass};
+        struct NoopHost;
+        impl FlowHost for NoopHost {
+            fn event(&mut self, _: RigEvent) {}
+        }
+        let view = FlowView {
+            id_salt: "portrait_chain_test",
+            layout: FlowLayout::Serial,
+            input: IoTile {
+                tag: "INPUT".into(),
+                badge: "".into(),
+                title: "Guitar In".into(),
+                color: theme::CYAN,
+                fill: theme::CARD,
+                peak: 0.0,
+                active: true,
+                hover: String::new(),
+            },
+            output: IoTile {
+                tag: "OUTPUT".into(),
+                badge: "".into(),
+                title: "Out".into(),
+                color: theme::OK,
+                fill: theme::CARD,
+                peak: 0.0,
+                active: true,
+                hover: String::new(),
+            },
+            blocks: (0..12)
+                .map(|i| BlockTile {
+                    id: i,
+                    category: "FX".into(),
+                    name: format!("Block {i}"),
+                    color: theme::CYAN,
+                    enabled: true,
+                    lit: true,
+                    lane: 0,
+                    toggleable: true,
+                    draggable: true,
+                    peak: None,
+                    hover: String::new(),
+                })
+                .collect(),
+            selected: Some(NodeId::Block(0)),
+        };
+        for width in [384.0_f32, 336.0, 264.0] {
+            let ctx = egui::Context::default();
+            let mut max_used_x = 0.0_f32;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0))),
+                ..Default::default()
+            };
+            // Run 3 frames so ScrollArea::vertical caches content_size from frame 1 (repro for #52).
+            for _ in 0..3 {
+                let _ = ctx.run(raw.clone(), |ctx| {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("openrig_layout"),
+                            Layout {
+                                class: SizeClass::Compact,
+                                touch: true,
+                                portrait: true,
+                                size: vec2(width, 700.0),
+                            },
+                        );
+                    });
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let max_w = ui.available_width();
+                        egui::ScrollArea::vertical()
+                            .id_salt(("portrait_chain_test", width as u32))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_max_width(max_w);
+                                flow_title_bar(
+                                    ui,
+                                    "Signal Flow (tap a block to edit · hold & drag to reorder)",
+                                    &view,
+                                    |ui| {
+                                        let _ = ui.button("Split A/B");
+                                    },
+                                );
+                                let mut host = NoopHost;
+                                let _ = show_signal_flow_with(ui, &view, &mut host, FlowDensity::Full);
+                                max_used_x = ui.min_rect().right();
+                            });
+                    });
+                });
+            }
+            assert!(
+                max_used_x <= width + 1.0,
+                "portrait chain at {width} dp overflowed right edge: min_rect.right = {max_used_x}"
+            );
+        }
     }
 }

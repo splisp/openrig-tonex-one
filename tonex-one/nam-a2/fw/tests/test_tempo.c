@@ -67,16 +67,19 @@ static void divisions_match_the_app(void) {
     assert(fabsf(tempo_div_ms(TEMPO_EIGHTH, 1200u) - 250.0f) < 0.01f);
     assert(fabsf(tempo_div_ms(TEMPO_TRIPLET8, 1200u) - 166.667f) < 0.01f);
     assert(fabsf(tempo_div_ms(TEMPO_HALF, 1200u) - 1000.0f) < 0.01f);
+    assert(fabsf(tempo_div_ms(TEMPO_SIXTEENTH, 1200u) - 125.0f) < 0.01f); /* #36 */
     /* lfo_hz: 1/2 = bps / 2, 1/4 = bps, 1/8d = bps * 4/3, 1/8 = 2 bps, 1/8t = 3 bps */
     assert(fabsf(tempo_div_hz(TEMPO_HALF, 1200u) - 1.0f) < 0.001f);
     assert(fabsf(tempo_div_hz(TEMPO_QUARTER, 1200u) - 2.0f) < 0.001f);
     assert(fabsf(tempo_div_hz(TEMPO_DOTTED8, 1200u) - 8.0f / 3.0f) < 0.001f);
     assert(fabsf(tempo_div_hz(TEMPO_EIGHTH, 1200u) - 4.0f) < 0.001f);
     assert(fabsf(tempo_div_hz(TEMPO_TRIPLET8, 1200u) - 6.0f) < 0.001f);
+    assert(fabsf(tempo_div_hz(TEMPO_SIXTEENTH, 1200u) - 8.0f) < 0.001f);
     /* BPM out of range is clamped like the app's 40..240 */
     assert(fabsf(tempo_div_ms(TEMPO_QUARTER, 0u) - 1500.0f) < 0.01f);
     assert(fabsf(tempo_div_ms(TEMPO_QUARTER, 9999u) - 250.0f) < 0.01f);
     assert(tempo_div_valid(9u) == TEMPO_FREE && tempo_div_valid(TEMPO_HALF) == TEMPO_HALF);
+    assert(tempo_div_valid(TEMPO_SIXTEENTH) == TEMPO_SIXTEENTH && tempo_div_valid(7u) == TEMPO_FREE);
 }
 
 /* The chosen p0 is the closest one: no other p0 lands nearer the target. */

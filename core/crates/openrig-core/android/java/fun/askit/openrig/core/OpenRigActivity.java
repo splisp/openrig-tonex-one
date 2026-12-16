@@ -115,6 +115,7 @@ public class OpenRigActivity extends NativeActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        OpenRigWindow.refreshInsets(this);
         OpenRigInstaller.onResumed();
     }
 

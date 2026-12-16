@@ -23,11 +23,11 @@ Open-source desktop rig editor and bare-metal **Neural Amp Modeler (NAM) A2-Lite
 Get the latest version from **[Releases](https://github.com/askitcommv-bit/openrig-tonex-one/releases/latest)**.
 
 **Windows**
-- `OpenRig-for-ToneX-One-v1.4.96.exe`
-- `OpenRig-for-ToneX-One-v1.4.96.exe.sha256`
+- `OpenRig-for-ToneX-One-v1.5.11.exe`
+- `OpenRig-for-ToneX-One-v1.5.11.exe.sha256`
 
 **macOS 11 or later (experimental)**: one universal app for Apple Silicon and Intel, built on GitHub's Mac runners. It is attached to the release a few minutes after it's published.
-- `OpenRig-for-ToneX-One-v1.4.96-macOS.dmg` (or `.zip`), each with a `.sha256`
+- `OpenRig-for-ToneX-One-v1.5.11-macOS.dmg` (or `.zip`), each with a `.sha256`
 - The app isn't notarized yet, so macOS refuses it the first time: open **System Settings -> Privacy & Security** and click **Open Anyway** once. The `.dmg` has a "Read Me First" with the steps.
 
 You might also need to run this command after you have allowed it in security settings;
@@ -37,8 +37,8 @@ xattr -cr "/Applications/OpenRig for ToneX One.app"
 ```
 
 **Android 10 or later (arm64-v8a)**: full app with phone and tablet layouts, USB-OTG pedal control, Bluetooth LE MIDI controllers, TONE3000 browser, AAudio DI looper/monitor, USB firmware Step 1 RAM boot + Steps 2/3 over USB MIDI, and in-app SHA-256 verified updates.
-- `OpenRig-for-ToneX-One-v1.4.96.apk`
-- `OpenRig-for-ToneX-One-v1.4.96.apk.sha256`
+- `OpenRig-for-ToneX-One-v1.5.11.apk`
+- `OpenRig-for-ToneX-One-v1.5.11.apk.sha256`
 
 **Linux**: build from source (below).
 
@@ -62,7 +62,7 @@ The app has a built-in updater: it checks this repository's releases and verifie
 ## Repository Layout
 
 - [`tonex-one/software/`](tonex-one/software/) - Rust / `egui` desktop & Android editor (`OpenRig for ToneX One`)
-- [`tonex-one/nam-a2/`](tonex-one/nam-a2/) - Bare-metal Cortex-M7 (`i.MX RT1061`) NAM A2-Lite DSP, USB Audio & USB-MIDI firmware (`FW v1.3.60`)
+- [`tonex-one/nam-a2/`](tonex-one/nam-a2/) - Bare-metal Cortex-M7 (`i.MX RT1061`) NAM A2-Lite DSP, USB Audio & USB-MIDI firmware (`FW v1.3.68`)
 - [`core/`](core/) - Shared hardware-agnostic Rust crates (`openrig-core`, `openrig-audio`, `openrig-midi`, `openrig-usb`, `openrig-fx`, `openrig-nam`, `pod-tone3000`)
 
 ## Build from Source

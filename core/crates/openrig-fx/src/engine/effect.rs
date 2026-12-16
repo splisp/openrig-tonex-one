@@ -80,6 +80,7 @@ pub fn make(family: Family) -> Box<dyn Effect> {
         // The trigger and the slot seed arrive through `as_any` (`dsp::feedback::Feedback`).
         Family::Feedback => Box::new(FeedbackFx(dsp::feedback::Feedback::new())),
         Family::Eq => Box::new(EqFx(dsp::eq::Eq::new())),
+        Family::Ext => Box::new(PassThroughFx),
         Family::Amp => Box::new(AmpFx(dsp::amp_sim::AmpSim::new())),
         // User IRs arrive through `as_any` (`dsp::cab::Cab::set_ir`), built off the audio thread.
         Family::Cab => Box::new(CabFx(dsp::cab::Cab::new())),
@@ -285,5 +286,14 @@ impl Effect for CabFx {
     }
     fn as_any(&mut self) -> &mut dyn Any {
         &mut self.0
+    }
+}
+
+struct PassThroughFx;
+impl Effect for PassThroughFx {
+    fn process(&mut self, _l: &mut Buf, _r: &mut Buf, _b: &FxBlock, _s: &Settings, _ctx: &BlockCtx) {}
+    fn reset(&mut self) {}
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
     }
 }

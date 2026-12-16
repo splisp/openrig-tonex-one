@@ -6,6 +6,7 @@
  */
 
 #include "qspi_ro.h"
+#include "sdram.h"
 #include "../deps/imxrt.h"
 #include <stddef.h>
 
@@ -96,8 +97,28 @@ static rom_flexspi_nor_cfg_t g_nor_cfg __attribute__((aligned(4)));
 static qspi_ro_info_t        g_info;
 static uint8_t               g_read_mode = QSPI_MODE_QUAD;
 static uint8_t               g_sr[3] = { 0xFFu, 0xFFu, 0xFFu };
-static uint8_t               g_verify_sec[4096] __attribute__((aligned(4)));
-static uint8_t               g_pad_sec[4096]    __attribute__((aligned(4)));
+/* Two 4 KB QSPI scratch/verify sector buffers allocated in external SDRAM via qspi_ro_alloc_buffers()
+ * (before looper_init()) so DTCM keeps full stack headroom for DSP + flash-hold saves. */
+static uint8_t              *g_verify_sec = (uint8_t *)0;
+static uint8_t              *g_pad_sec    = (uint8_t *)0;
+
+/* CRC-32 table (v1.3.70): the Step 2 backup takes ~2 CRCs of the whole chip. */
+static uint32_t *g_crc_lut  = (uint32_t *)0;
+
+void qspi_ro_alloc_buffers(void) {
+    if (!g_verify_sec) g_verify_sec = (uint8_t *)sdram_alloc(4096u);
+    if (!g_pad_sec)    g_pad_sec    = (uint8_t *)sdram_alloc(4096u);
+    if (!g_crc_lut) {
+        g_crc_lut = (uint32_t *)sdram_alloc(256u * 4u);
+        if (g_crc_lut) {
+            for (uint32_t i = 0; i < 256u; i++) {
+                uint32_t c = i;
+                for (int b = 0; b < 8; b++) c = (c >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(c & 1u));
+                g_crc_lut[i] = c;
+            }
+        }
+    }
+}
 
 static void read_jedec_id_via_rom(const rom_flexspi_nor_api_t *api, uint8_t out3[3]) {
     out3[0] = out3[1] = out3[2] = 0;
@@ -443,8 +464,19 @@ int qspi_ro_read(uint32_t offset, uint8_t *dst, uint32_t len) {
     return qspi_ro_read_ip(offset, dst, len);
 }
 
+int qspi_ro_read_alt(uint32_t offset, uint8_t *dst, uint32_t len, uint8_t alt) {
+    g_ahb_readaddropt = alt ? 1u : 0u;
+    int ok = qspi_ro_read(offset, dst, len);
+    g_ahb_readaddropt = 0u;
+    return ok;
+}
+
+void qspi_ro_pause_us(uint32_t us) {
+    qspi_delay_cycles(us * 600u);
+}
+
 int qspi_ro_quick_probe(uint32_t *diff_off, uint32_t *w1, uint32_t *w2) {
-    if (!g_info.ready || g_info.flash_size < 4096u) return 0;
+    if (!g_info.ready || g_info.flash_size < 4096u || !g_verify_sec || !g_pad_sec) return 0;
     uint32_t sz = g_info.flash_size;
     uint32_t bases[4] = { 0u, sz / 4u, sz / 2u, (sz / 4u) * 3u };
     for (int r = 0; r < 4; r++) {
@@ -498,7 +530,7 @@ void qspi_ro_pack_diag(uint8_t out32[32], uint8_t fw_maj, uint8_t fw_min, uint8_
 }
 
 int qspi_write_sector_verified(uint32_t offset, const uint8_t *data, uint32_t len) {
-    if (!g_info.ready || !data || len == 0u || len > 4096u) return 0;
+    if (!g_info.ready || !data || len == 0u || len > 4096u || !g_verify_sec || !g_pad_sec) return 0;
     if ((offset & 0xFFFu) != 0u) return 0; /* must be 4 KB sector aligned */
     if (offset >= g_info.flash_size || (g_info.flash_size - offset) < 4096u) return 0;
 
@@ -647,17 +679,16 @@ static void sha256_finish(sha256_ctx_t *c, uint8_t out[32]) {
 }
 
 int qspi_sha256_range(uint32_t start, uint32_t len, uint8_t out_digest[32], void (*keepalive_cb)(void)) {
-    if (!g_info.ready || len == 0u) return 0;
+    if (!g_info.ready || len == 0u || !g_verify_sec) return 0;
     if (start >= g_info.flash_size || len > (g_info.flash_size - start)) return 0;
     sha256_ctx_t ctx;
     sha256_init(&ctx);
 
-    uint8_t page[1024];
-    for (uint32_t off = 0u; off < len; off += sizeof(page)) {
+    for (uint32_t off = 0u; off < len; off += 4096u) {
         uint32_t n = len - off;
-        if (n > sizeof(page)) n = sizeof(page);
-        if (!qspi_ro_read(start + off, page, n)) return 0;
-        sha256_update(&ctx, page, n);
+        if (n > 4096u) n = 4096u;
+        if (!qspi_ro_read(start + off, g_verify_sec, n)) return 0;
+        sha256_update(&ctx, g_verify_sec, n);
         if (keepalive_cb && ((off & 0x3FFFu) == 0u)) {
             keepalive_cb();
         }
@@ -669,7 +700,7 @@ int qspi_sha256_range(uint32_t start, uint32_t len, uint8_t out_digest[32], void
 int qspi_sha256_range_stable(uint32_t start, uint32_t len, uint8_t out_digest[32],
                              void (*keepalive_cb)(void),
                              uint32_t *diff_off, uint32_t *w1, uint32_t *w2) {
-    if (!g_info.ready || len == 0u || !out_digest) return 0;
+    if (!g_info.ready || len == 0u || !out_digest || !g_verify_sec || !g_pad_sec) return 0;
     if (start >= g_info.flash_size || len > (g_info.flash_size - start)) return 0;
 
     const rom_bootloader_tree_t *tree = rom_tree();
@@ -742,6 +773,10 @@ uint32_t qspi_crc32(const uint8_t *data, uint32_t len) {
 
 uint32_t qspi_crc32_update(uint32_t state, const uint8_t *data, uint32_t len) {
     uint32_t crc = state;
+    if (g_crc_lut) {
+        for (uint32_t i = 0; i < len; i++) crc = (crc >> 8) ^ g_crc_lut[(crc ^ data[i]) & 0xFFu];
+        return crc;
+    }
     for (uint32_t i = 0; i < len; i++) {
         crc ^= (uint32_t)data[i];
         for (int b = 0; b < 8; b++) {
@@ -751,3 +786,4 @@ uint32_t qspi_crc32_update(uint32_t state, const uint8_t *data, uint32_t len) {
     }
     return crc;
 }
+

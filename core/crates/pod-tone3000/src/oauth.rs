@@ -42,8 +42,9 @@ fn now() -> u64 {
 }
 
 /// What the picker offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Format {
+    #[default]
     Nam,
     Ir,
 }

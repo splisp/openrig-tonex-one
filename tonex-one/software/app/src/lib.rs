@@ -7,6 +7,7 @@ mod auto_backup;
 mod controller_displays;
 mod demo_scenes;
 mod di_looper;
+mod drafts_store;
 mod file_requests;
 mod flash_backup;
 mod flash_ops;
@@ -24,8 +25,8 @@ mod tonex_audio;
 mod tonex_bundle;
 mod views;
 
-// Core's file requests (feature "files") and OS helpers, as `crate::files` / `crate::platform`.
-use openrig_core::{files, platform};
+// Core's file requests (feature "files"), as `crate::files`.
+use openrig_core::files;
 use openrig_core::theme;
 
 const LEGACY_TONEX_FILES: &[&str] = &[

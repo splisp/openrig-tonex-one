@@ -5,6 +5,9 @@
 //! verbatim copies of the app's settings files and folders, an optional portable full backup
 //! written by the app (e.g. an `.orbackup` bundle with embedded captures), and `manifest.txt`.
 //! A snapshot identical to the previous one is skipped, and the newest [`KEEP`] are kept.
+//! When the app's full backup fails, the copies made so far stay in a folder ending in
+//! `_incomplete`, nothing is recorded as backed up (the next trigger tries again), and incomplete
+//! folders never push a complete one out ([`KEEP_INCOMPLETE`] of them are kept on the side).
 //!
 //! The app says what its data is; nothing here knows any app's files.
 
@@ -13,6 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Snapshots kept per app.
 pub const KEEP: usize = 20;
+/// Incomplete snapshots kept, on top of the [`KEEP`] complete ones.
+pub const KEEP_INCOMPLETE: usize = 3;
+const INCOMPLETE_SUFFIX: &str = "_incomplete";
 const LAST_VERSION_FILE: &str = ".last_version";
 const LAST_FINGERPRINT_FILE: &str = ".last_fingerprint";
 
@@ -64,7 +70,9 @@ pub fn create(mut s: Snapshot<'_>, reason: &str) -> Result<Option<PathBuf>, Stri
 
     let fp = format!("{:016x}", fingerprint(&s));
     let fp_file = root.join(LAST_FINGERPRINT_FILE);
-    if std::fs::read_to_string(&fp_file).is_ok_and(|prev| prev.trim() == fp) && !snapshot_dirs(&root).is_empty() {
+    if std::fs::read_to_string(&fp_file).is_ok_and(|prev| prev.trim() == fp)
+        && snapshot_dirs(&root).iter().any(|d| !is_incomplete(d))
+    {
         return Ok(None);
     }
 
@@ -100,10 +108,20 @@ pub fn create(mut s: Snapshot<'_>, reason: &str) -> Result<Option<PathBuf>, Stri
             }
         }
     }
+    let mut bundle_err = None;
     if let Some(write) = s.write_bundle.as_mut() {
         match write(&dir) {
             Ok(name) => copied.push(name),
-            Err(e) => copied.push(format!("(full backup failed: {e})")),
+            Err(e) => {
+                copied.push(format!("(full backup failed: {e})"));
+                bundle_err = Some(e);
+            }
+        }
+    }
+    if bundle_err.is_some() {
+        let marked = dir.with_file_name(format!("{}{INCOMPLETE_SUFFIX}", dir.file_name().and_then(|n| n.to_str()).unwrap_or("backup")));
+        if std::fs::rename(&dir, &marked).is_ok() {
+            dir = marked;
         }
     }
 
@@ -113,8 +131,13 @@ pub fn create(mut s: Snapshot<'_>, reason: &str) -> Result<Option<PathBuf>, Stri
         copied.iter().map(|f| format!("  - {f}")).collect::<Vec<_>>().join("\n")
     );
     let _ = crate::store::write_atomic(&dir.join("manifest.txt"), manifest.as_bytes());
+    if let Some(e) = bundle_err {
+        // Nothing recorded: the next trigger (or next start, for a version change) tries again.
+        prune(&root, KEEP, KEEP_INCOMPLETE);
+        return Err(format!("the full backup failed ({e}); the settings files are kept in {}", dir.display()));
+    }
     let _ = crate::store::write_atomic(&fp_file, fp.as_bytes());
-    prune(&root, KEEP);
+    prune(&root, KEEP, KEEP_INCOMPLETE);
     Ok(Some(dir))
 }
 
@@ -127,7 +150,12 @@ pub fn open_folder(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Snapshot folders, oldest first.
+/// Whether a snapshot folder holds an incomplete backup (the app's full backup failed).
+pub fn is_incomplete(dir: &Path) -> bool {
+    dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(INCOMPLETE_SUFFIX))
+}
+
+/// Snapshot folders (complete and incomplete), oldest first.
 pub fn snapshot_dirs(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = rd
@@ -146,11 +174,15 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-fn prune(root: &Path, keep: usize) {
-    let dirs = snapshot_dirs(root);
-    if dirs.len() > keep {
-        for old in &dirs[..dirs.len() - keep] {
-            let _ = std::fs::remove_dir_all(old);
+/// Keeps the newest `keep` complete and `keep_incomplete` incomplete snapshots, each counted on
+/// its own, so failed attempts can never push a good backup out.
+fn prune(root: &Path, keep: usize, keep_incomplete: usize) {
+    let (incomplete, complete): (Vec<PathBuf>, Vec<PathBuf>) = snapshot_dirs(root).into_iter().partition(|d| is_incomplete(d));
+    for (dirs, keep) in [(complete, keep), (incomplete, keep_incomplete)] {
+        if dirs.len() > keep {
+            for old in &dirs[..dirs.len() - keep] {
+                let _ = std::fs::remove_dir_all(old);
+            }
         }
     }
 }
@@ -245,6 +277,52 @@ mod tests {
         let second = create(s, "before-update").unwrap().expect("changed");
         assert!(called && second.join("Full.orbackup").is_file());
         assert_eq!(snapshot_dirs(&root(&d)).len(), 2);
+    }
+
+    /// A failed full backup used to be recorded as done: the next identical trigger was skipped,
+    /// the version-change backup never retried, and the failure counted toward the 20 kept.
+    #[test]
+    fn failed_full_backup_is_retried_and_never_prunes_a_good_one() {
+        let d = std::env::temp_dir().join(format!("openrig_autobk_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("presets.json"), b"{}").unwrap();
+        let mut fail = |_: &Path| -> Result<String, String> { Err("disk full".into()) };
+        let mut ok = |dir: &Path| {
+            std::fs::write(dir.join("Full.orbackup"), b"x").map_err(|e| e.to_string())?;
+            Ok("Full.orbackup".to_string())
+        };
+
+        // A good snapshot first.
+        let s = Snapshot { data_dir: &d, app_version: "2.0.0", files: &["presets.json"], dirs: &[], state: b"a", write_bundle: Some(&mut ok) };
+        create(s, "first").unwrap().expect("good");
+
+        // Version change with a failing bundle: error, settings kept, version not recorded.
+        let s = Snapshot { data_dir: &d, app_version: "2.0.1", files: &["presets.json"], dirs: &[], state: b"b", write_bundle: Some(&mut fail) };
+        let err = on_version_change(s, true).unwrap_err();
+        assert!(err.contains("disk full"));
+        let dirs = snapshot_dirs(&root(&d));
+        let bad: Vec<_> = dirs.iter().filter(|p| is_incomplete(p)).collect();
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].join("presets.json").is_file());
+        assert!(std::fs::read_to_string(bad[0].join("manifest.txt")).unwrap().contains("full backup failed"));
+        assert!(std::fs::read_to_string(root(&d).join(LAST_VERSION_FILE)).map_or(true, |v| v.trim() != "2.0.1"));
+
+        // Next start retries the same version and, now working, records it.
+        let s = Snapshot { data_dir: &d, app_version: "2.0.1", files: &["presets.json"], dirs: &[], state: b"b", write_bundle: Some(&mut ok) };
+        assert!(on_version_change(s, true).unwrap().is_some(), "retried, not deduplicated");
+        assert_eq!(std::fs::read_to_string(root(&d).join(LAST_VERSION_FILE)).unwrap().trim(), "2.0.1");
+
+        // Many failures never push out complete snapshots, and keep only a few incomplete ones.
+        for i in 0..(KEEP + 5) {
+            let st = format!("f{i}");
+            let s = Snapshot { data_dir: &d, app_version: "2.0.1", files: &["presets.json"], dirs: &[], state: st.as_bytes(), write_bundle: Some(&mut fail) };
+            assert!(create(s, &format!("fail-{i}")).is_err());
+        }
+        let dirs = snapshot_dirs(&root(&d));
+        assert_eq!(dirs.iter().filter(|p| !is_incomplete(p)).count(), 2, "both good snapshots kept");
+        assert_eq!(dirs.iter().filter(|p| is_incomplete(p)).count(), KEEP_INCOMPLETE);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -27,8 +27,9 @@ static usb_dtd_t g_dtd_mid_in  __attribute__((section(".usbdma"), aligned(32)));
 static uint8_t g_ep0_buf[320]  __attribute__((section(".usbdma"), aligned(32))); /* UAC2 config: 318 B */
 static uint8_t g_aud_rx[2][256] __attribute__((section(".usbdma"), aligned(32)));
 static uint8_t g_aud_tx[2][256] __attribute__((section(".usbdma"), aligned(32)));
-static uint8_t g_mid_rx[512]   __attribute__((section(".usbdma"), aligned(32))); /* 512 B bulk at High-Speed */
-static uint8_t g_mid_tx[2048]  __attribute__((section(".usbdma"), aligned(32)));
+static uint8_t g_mid_rx[512]      __attribute__((section(".usbdma"), aligned(32))); /* 512 B bulk at High-Speed */
+static uint8_t g_mid_rx_copy[512] __attribute__((section(".usbdma"), aligned(4)));  /* non-reentrant poll copy (keeps 512 B off stack) */
+static uint8_t g_mid_tx[2048]     __attribute__((section(".usbdma"), aligned(32)));
 static uint8_t g_aud_rx_cur = 0;
 static uint8_t g_aud_tx_cur = 0;
 
@@ -557,27 +558,31 @@ void usb_dev_poll(void) {
             if (g_stats.audio_in_active) prime_audio_in();
         }
 
+        /* EP2 IN: Bulk USB-MIDI TX complete. Before EP2 OUT: the RX callback below can run a whole
+         * command that sends many replies (a backup request), and the completion bit is already
+         * cleared in hardware above, so usb_midi_tx_service() could never see it. TX then stalled
+         * 200 ms per reply and dropped them whenever a request arrived while a reply was in flight. */
+        if (comp & (1u << 18)) {
+            g_stats.midi_tx_pkts++;
+            g_mid_tx_busy = 0;
+        }
+
         /* EP2 OUT: Bulk USB-MIDI from Host/DAW/Line6-POD-HD-PRO */
         if (comp & (1u << 2)) {
             g_mid_out_idle_polls = 0;
             uint32_t rem = (g_dtd_mid_out.token >> 16) & 0x7FFFu;
             uint32_t got = (rem <= g_mid_maxpkt) ? (g_mid_maxpkt - rem) : 0u;
-            uint8_t local_mid[512];
-            if (got > 0u) memcpy(local_mid, g_mid_rx, got);
+            if (got > sizeof(g_mid_rx_copy)) got = sizeof(g_mid_rx_copy);
+            if (got > 0u) memcpy(g_mid_rx_copy, g_mid_rx, got);
             prime_midi_out();
             g_stats.midi_rx_pkts++;
             if (g_cb_mid_rx) {
                 for (uint32_t i = 0; i + 4u <= got; i += 4u) {
-                    g_cb_mid_rx(local_mid[i] & 0x0Fu, local_mid[i + 1u], local_mid[i + 2u], local_mid[i + 3u]);
+                    g_cb_mid_rx(g_mid_rx_copy[i] & 0x0Fu, g_mid_rx_copy[i + 1u], g_mid_rx_copy[i + 2u], g_mid_rx_copy[i + 3u]);
                 }
             }
         }
 
-        /* EP2 IN: Bulk USB-MIDI TX complete */
-        if (comp & (1u << 18)) {
-            g_stats.midi_tx_pkts++;
-            g_mid_tx_busy = 0;
-        }
     }
 
     /* Self-heal Isochronous OUT/IN ONLY if genuinely unprimed AND no completion is pending!
@@ -678,6 +683,29 @@ void usb_midi_send_sysex(const uint8_t *data, int len) {
             break;
         }
     }
+}
+
+void usb_midi_tx_service(void) {
+    if (!g_stats.configured) return;
+    if (USB1_ENDPTCOMPLETE & (1u << 18)) {
+        USB1_ENDPTCOMPLETE = (1u << 18);
+        g_stats.midi_tx_pkts++;
+        g_mid_tx_busy = 0;
+    }
+    pump_midi_in();
+}
+
+int usb_midi_wait_room(int len, uint32_t timeout_ms) {
+    if (!g_stats.configured || len <= 0) return 0;
+    uint32_t needed = (uint32_t)((len + 2) / 3);
+    uint32_t start = ARM_DWT_CYCCNT;
+    uint32_t limit = timeout_ms * 600000u; /* 600 MHz CPU cycles */
+    while ((uint32_t)(g_mid_tx_head - g_mid_tx_tail) + needed > 504u) {
+        usb_midi_tx_service();
+        board_led_pwm_tick();
+        if ((uint32_t)(ARM_DWT_CYCCNT - start) >= limit) return 0;
+    }
+    return 1;
 }
 
 const usb_stats_t *usb_dev_stats(void) {

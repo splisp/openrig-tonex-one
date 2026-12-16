@@ -1185,7 +1185,7 @@ impl TonexSession {
         let step2 = WizardStep {
             number: "2".into(),
             title: "Stock Firmware Backup".into(),
-            description: "Read-only SHA-256 backup so you can restore factory stock firmware anytime.".into(),
+            description: "Read-only, verified backup so you can restore factory stock firmware anytime.".into(),
             badge: s2_badge.into(),
             badge_tone: s2_badge_tone,
             tone: s2_tone,
@@ -1343,7 +1343,7 @@ impl TonexSession {
                 let _ = std::thread::Builder::new()
                     .name("tonex-sdp-ram-boot".into())
                     .spawn(move || {
-                        if let Some(mut dev) = prev_dev.take() {
+                        if let Some(dev) = prev_dev.take() {
                             let _ = tx.send(DeviceEvent::JobProgress(openrig_device::JobProgress {
                                 job_id: id.clone(),
                                 stage: "Rebooting pedal into SDP recovery mode...".into(),
@@ -1353,8 +1353,7 @@ impl TonexSession {
                                 detail: None,
                             }));
                             (wake)();
-                            let _ = dev.reboot_to_sdp();
-                            drop(dev);
+                            dev.reboot_to_sdp_and_close();
                             std::thread::sleep(Duration::from_millis(750));
                         }
                         let tx_p = tx.clone();
@@ -1397,9 +1396,8 @@ impl TonexSession {
             }
 
             if req == FlashJobReq::RunInstalled {
-                if let Some(mut dev) = self.midi.take() {
-                    let _ = dev.reboot_to_installed();
-                    drop(dev);
+                if let Some(dev) = self.midi.take() {
+                    dev.reboot_to_installed_and_close();
                     running.store(false, std::sync::atomic::Ordering::SeqCst);
                     let _ = self.events_tx.send(DeviceEvent::JobFinished {
                         job_id: job_id.into(),
@@ -3891,11 +3889,10 @@ impl Session for TonexSession {
                 } else {
                     "16-bit Â· Compatibility (UAC1)".into()
                 };
-                if let Some(mut midi) = self.midi.take() {
-                    let _ = midi.set_usb_audio_mode(mode);
-                    // Reusable lesson (ADOPTION.md): close WinMM MIDI *before* the pedal detaches
-                    // for USB re-enumeration (pedal waits 1.5 s) so WinMM never wedges this process.
-                    drop(midi);
+                if let Some(midi) = self.midi.take() {
+                    // Close MIDI IN first, send 0x51, then close MIDI OUT off the UI thread before
+                    // the pedal detaches (1.5 s later) so WinMM never wedges this process.
+                    midi.set_usb_audio_mode_and_close(mode);
                     self.state.connection = ConnectionState::Offline {
                         reason: "Re-enumerating USB audio mode...".into(),
                     };

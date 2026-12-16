@@ -187,6 +187,77 @@ fn inline_callout(ui: &mut egui::Ui, col: Color32, text: &str) {
         });
 }
 
+/// A stock backup that read fine except for a few flash bits that changed between reads (#31):
+/// what they are, and Keep / Discard. It counts as the stock backup only once kept.
+fn pending_backup_card(ui: &mut egui::Ui, busy: bool, path: &std::path::Path, notes: &[String], out: &mut Vec<Intent>) {
+    const SHOWN: usize = 4;
+    let col = theme::WARN;
+    let n = notes.iter().filter(|l| !l.starts_with("...")).count().max(1);
+    let more: usize = notes
+        .iter()
+        .find_map(|l| l.strip_prefix("... and ").and_then(|r| r.strip_suffix(" more")).and_then(|v| v.parse().ok()))
+        .unwrap_or(0);
+    let bits = n + more;
+    egui::Frame::NONE
+        .fill(col.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0_f32, col.gamma_multiply(0.32)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("Backup saved · waiting for your OK").size(12.0).strong().color(col));
+            ui.add_space(2.0);
+            let what = if bits == 1 { "1 flash bit" } else { "some flash bits" };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "{} on this pedal read differently from one read to the next: a weak spot in the \
+                         flash chip, which some pedals have. Each was saved as most of the pedal's 17 reads \
+                         gave it, and Restore would put exactly that back. Keep this backup, or discard it \
+                         and run Step 2 again.",
+                        if bits == 1 { what.to_string() } else { format!("{bits} flash bits") }
+                    ))
+                    .size(11.0)
+                    .color(theme::TEXT),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            for l in notes.iter().filter(|l| !l.starts_with("...")).take(SHOWN) {
+                ui.label(RichText::new(l).size(10.5).monospace().color(theme::MUTED));
+            }
+            if bits > SHOWN {
+                ui.label(RichText::new(format!("… and {} more (listed in the .sha256 file)", bits - SHOWN)).size(10.5).color(theme::MUTED));
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!busy, egui::Button::new(RichText::new("Keep backup").strong()).fill(col.gamma_multiply(0.30)))
+                    .on_hover_text("Use this backup for Restore Stock, the weak bits as listed")
+                    .clicked()
+                {
+                    out.push(Intent::FirmwareSettleBackup(path.to_path_buf(), true));
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Discard"))
+                    .on_hover_text("Delete this backup; then run Backup Now to read the flash again")
+                    .clicked()
+                {
+                    out.push(Intent::FirmwareSettleBackup(path.to_path_buf(), false));
+                }
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("backup.bin");
+                if ui
+                    .add(egui::Label::new(RichText::new(name).size(10.5).monospace().color(theme::MUTED)).truncate().sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Show in folder")
+                    .clicked()
+                {
+                    out.push(Intent::FirmwareShowBackupFile(path.to_path_buf()));
+                }
+            });
+        });
+}
+
 fn step_connector(ui: &mut egui::Ui, complete: bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w(ui.ctx()), 14.0), egui::Sense::hover());
     let cx = rect.center().x;
@@ -677,7 +748,7 @@ pub fn show(
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Read-only SHA-256 backup so you can restore factory stock firmware anytime.",
+                            "Read-only, verified backup so you can restore factory stock firmware anytime.",
                         )
                         .size(11.5)
                         .color(theme::MUTED),
@@ -732,6 +803,15 @@ pub fn show(
                             Some(path.as_path()),
                             out,
                         );
+                    }
+                    BackupStatus::NeedsOk { path, notes } => {
+                        pending_backup_card(ui, busy, path, notes, out);
+                    }
+                    BackupStatus::Idle if fw.pending_backup_path.is_some() => {
+                        if let Some(path) = &fw.pending_backup_path {
+                            let notes = pod_midi::tonex_flash::pending_backup_notes(path).unwrap_or_default();
+                            pending_backup_card(ui, busy, path, &notes, out);
+                        }
                     }
                     BackupStatus::Failed(err) => {
                         inline_callout(ui, theme::ERR, err);

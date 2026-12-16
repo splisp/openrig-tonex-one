@@ -48,6 +48,9 @@ pub(crate) fn list(b: &ChainBlock, saved: &ChainBlock, spec: Option<&ModelSpec>,
     if t.gate_sidechain() != st.gate_sidechain() {
         add("Key Source");
     }
+    if b.family() == Some(Family::Reverb) && t.shimmer_interval() != st.shimmer_interval() {
+        add("Interval");
+    }
     let wet = |t: &openrig_fx::block::ToneCfg| match b.family() {
         Some(Family::Reverb) => (t.rev_lo_cc, t.rev_hi_cc),
         _ => (t.dly_lo_cc, t.dly_hi_cc),

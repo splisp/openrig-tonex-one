@@ -43,6 +43,17 @@ public final class OpenRigWindow {
             report(wi);
             return v.onApplyWindowInsets(wi);
         });
+        refreshInsets(a);
+    }
+
+    /** Re-queries root insets (status bar + display cutout) on startup and resume / fold changes. */
+    static void refreshInsets(Activity a) {
+        View decor = a.getWindow().getDecorView();
+        decor.post(() -> {
+            WindowInsets cur = decor.getRootWindowInsets();
+            if (cur != null) report(cur);
+            decor.requestApplyInsets();
+        });
     }
 
     private static void report(WindowInsets wi) {

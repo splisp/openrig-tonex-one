@@ -7,7 +7,6 @@
 
 use crate::intent::{Intent, PickedFile, UiState};
 use crate::midi_surface::MidiSurface;
-use crate::tone3000::Tone3000;
 use crate::views;
 use eframe::egui;
 use openrig_core::{AppMeta, CoreShell, CreditEntry, LicenseNotice, RigModule, WelcomeCreditLink};
@@ -24,7 +23,7 @@ pub struct TonexOneRig {
     key_map: crate::key_map::KeyMap,
     /// "Send to controller displays": preset names, numbers and lights to MIDI outputs.
     displays: crate::controller_displays::Displays,
-    tone3000: Tone3000,
+    tone3000: openrig_tone3000::Browser,
     /// TONE3000 downloads waiting to load into the pedal (they wait while a cab-IR question is open).
     tone3000_loads: crate::tone3000::PendingLoads,
     tonex: crate::tonex::TonexManager,
@@ -125,7 +124,7 @@ impl RigModule for TonexOneRig {
                 let ctx = cc.egui_ctx.clone();
                 crate::controller_displays::Displays::load(Arc::new(move || ctx.request_repaint()))
             },
-            tone3000: Tone3000::new(cc.egui_ctx.clone(), crate::tone3000::app_info(&Self::meta())),
+            tone3000: openrig_tone3000::Browser::new(cc.egui_ctx.clone(), openrig_tone3000::app_info(&Self::meta()), crate::tone3000::dirs(), Some(crate::tone3000::playable)),
             tone3000_loads: Default::default(),
             tonex: crate::tonex::TonexManager::new(cc.egui_ctx.clone()),
             fw_boot: crate::sdp::FirmwareBootState::new(),
@@ -154,6 +153,7 @@ impl RigModule for TonexOneRig {
     }
 
     fn update(&mut self, ctx: &egui::Context, shell: &mut CoreShell) {
+        self.tonex.set_fw_boot_active(self.fw_boot.is_running());
         self.tonex.pump();
         if shell.demo_mode {
             crate::demo_scenes::maintain(&mut self.tonex);
@@ -251,7 +251,7 @@ impl RigModule for TonexOneRig {
             }
         }
 
-        {
+        if self.displays.has_enabled_outputs() {
             let vars = self.display_vars();
             let lights = match (self.displays.wants_lights(), self.midi.as_ref()) {
                 (true, Some(m)) if self.tonex.is_connected() => m.light_messages(&self.tonex.led_state()),
@@ -264,19 +264,14 @@ impl RigModule for TonexOneRig {
         // Links into the app (Android): the TONE3000 page after signing in brings the app back;
         // show the window it was started from, in case it was closed meanwhile.
         for link in openrig_core::platform::take_links() {
-            if link.split_once("://").is_some_and(|(_, rest)| rest.trim_end_matches('/') == crate::tone3000::RETURN_LINK_PATH) {
+            if openrig_tone3000::is_return_link(&link) {
                 self.ui.tone3000.open = true;
             }
         }
-        for (kind, path) in self.tone3000.poll() {
-            let slot = self
-                .ui
-                .tone3000
-                .tonex_target_slot
-                .unwrap_or(self.tonex.selected_slot);
-            let unit = self.ui.tone3000.tonex_target_nam_unit;
-            self.tone3000_loads.push(crate::tone3000::load_intent(kind, slot, unit, path));
+        for l in self.tone3000.poll() {
+            self.tone3000_loaded(l);
         }
+        self.tone3000.publish(ctx);
         if let Some(load) = self.tone3000_loads.next(self.tonex.ir_prompt.is_some()) {
             self.tonex.apply(load);
         }
@@ -304,6 +299,8 @@ impl RigModule for TonexOneRig {
                 }
             });
         }
+        // Up / Down in the TONE3000 list load the next file: not the app's shortcuts then.
+        self.ui.tone3000.take_keys(ctx);
         let typing = ctx.wants_keyboard_input()
             || self.tonex.renaming_slot.is_some()
             || shell.modal_blocks_shortcuts();
@@ -458,6 +455,7 @@ impl RigModule for TonexOneRig {
             views::panes::show_editor(ctx, layout, shell, &mut self.tonex, router, &mut self.ui.chrome, &mut out);
             views::tonex::show_duplicate_dialog(ctx, &mut self.tonex, &mut out);
             views::tonex::show_clear_slot_popup(ctx, &self.tonex, &mut out);
+            views::tonex::show_pull_popup(ctx, &self.tonex, &mut out);
             views::tonex::show_push_setlist_popup(ctx, &self.tonex, &mut out);
             views::tonex::show_notes_dialog(ctx, &mut self.tonex, &mut out);
         }
@@ -474,19 +472,38 @@ impl RigModule for TonexOneRig {
             crate::controller_displays::with_controller(&mut self.midi, |c| displays.window(ctx, open, &vars, c));
         }
         views::firmware::show(ctx, &self.tonex, &mut self.fw_boot, &mut out);
-        if self.ui.chrome.bluetooth_open {
-            let bt_menu = self.midi.as_ref().filter(|_| self.ui.demo_midi.is_none()).map(MidiSurface::menu);
-            if openrig_core::bluetooth_panel::show_bluetooth_modal(
+        if self.ui.chrome.controllers_open {
+            // The Controllers panel: the MIDI controller and its mappings, this app's section
+            // (the map shown, MIDI devices on this computer), Bluetooth and the keyboard keys.
+            let menu = self.midi.as_ref().filter(|_| self.ui.demo_midi.is_none()).map(MidiSurface::menu);
+            let midi_for_bar = self
+                .ui
+                .demo_midi
+                .as_ref()
+                .map(|r| (crate::demo_scenes::DEMO_MIDI_NAME, Some(r), None))
+                .or(self.midi.as_ref().map(|m| (m.name(), Some(m.router()), m.just_pressed())));
+            let pedal = self.tonex.is_connected() && menu.as_ref().is_none_or(|c| c.pedal_map_shown);
+            let mut from_section = Vec::new();
+            let mut draw_section = |ui: &mut egui::Ui| match menu.as_ref() {
+                Some(c) => views::controllers_menu::section(ui, c, &mut from_section),
+                None => false,
+            };
+            views::midi_menu::panel(
                 ctx,
-                &mut self.ui.chrome.bluetooth_open,
-                bt_menu.as_ref().and_then(|c| c.bluetooth),
-            ) {
-                out.push(Intent::BluetoothStart);
-            }
+                &mut self.ui.chrome.controllers_open,
+                menu.as_ref().and_then(|c| c.bluetooth),
+                midi_for_bar.map(|(name, _, _)| name),
+                midi_for_bar.and_then(|(_, r, _)| r),
+                midi_for_bar.and_then(|(_, _, p)| p),
+                pedal,
+                menu.is_some().then_some(&mut draw_section as &mut dyn FnMut(&mut egui::Ui) -> bool),
+                &mut out,
+            );
+            out.extend(from_section);
         }
 
         if self.ui.tone3000.open {
-            views::tone3000::show(ctx, &self.tone3000, &mut self.ui.tone3000, &mut out);
+            views::tone3000::show(ctx, &self.tone3000, &mut self.ui.tone3000, &self.tonex, &mut out);
         }
 
         for intent in out {
@@ -510,7 +527,10 @@ impl RigModule for TonexOneRig {
             return true;
         }
         if self.ui.tone3000.open {
-            self.ui.tone3000.open = false;
+            // A phone shows the tone over the list: Back goes to the list first.
+            if !self.ui.tone3000.back() {
+                self.ui.tone3000.open = false;
+            }
             return true;
         }
         if self.ui.stage_view {
@@ -676,9 +696,21 @@ impl TonexOneRig {
         }
     }
 
+    /// A TONE3000 file to load (a finished download, or one on this computer): queue it (it waits
+    /// while a cab-IR question is open), note it in the window, and select the next slot when the
+    /// window's "then the next slot" is on.
+    fn tone3000_loaded(&mut self, l: openrig_tone3000::Loaded) {
+        let names: Vec<String> = self.tonex.presets().iter().map(|p| p.name.clone()).collect();
+        if let Some(next) = self.ui.tone3000.loaded(&l, &crate::tone3000::target(&names, [None, None], false)) {
+            self.tonex.apply(crate::tonex::TonexIntent::SelectSlot(next.min(15) as u8));
+        }
+        self.tone3000_loads.push(crate::tone3000::load_intent(&l));
+    }
+
     fn apply(&mut self, intent: Intent, shell: &mut CoreShell) {
         match intent {
             Intent::Tone3000(r) => self.tone3000.request(r),
+            Intent::Tone3000Load(l) => self.tone3000_loaded(l),
             Intent::MidiReconnect => match self.midi.as_mut() {
                 Some(m) => m.rescan(),
                 None => self.connect_midi(),
@@ -688,13 +720,23 @@ impl TonexOneRig {
                     m.show(shown);
                 }
             }
+            Intent::MidiSetPortIgnored { port, ignored } => {
+                if let Some(m) = self.midi.as_mut() {
+                    m.set_port_ignored(&port, ignored);
+                }
+            }
+            Intent::MidiClearIgnoredPorts => {
+                if let Some(m) = self.midi.as_mut() {
+                    m.clear_ignored_ports();
+                }
+            }
             Intent::BluetoothStart => {
                 if let Some(m) = self.midi.as_mut() {
                     m.start_bluetooth();
                 }
             }
-            Intent::OpenBluetooth => {
-                self.ui.chrome.bluetooth_open = true;
+            Intent::OpenControllers => {
+                self.ui.chrome.controllers_open = true;
                 if let Some(m) = self.midi.as_mut() {
                     m.start_bluetooth();
                 }
@@ -786,14 +828,8 @@ impl TonexOneRig {
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
             }
             Intent::Tonex(crate::tonex::TonexIntent::BrowseTone3000 { slot, nam_unit }) => {
-                self.ui.tone3000.open = true;
-                self.ui.tone3000.tonex_target_slot = Some(slot);
-                self.ui.tone3000.tonex_target_nam_unit = nam_unit & 1;
-                self.tone3000
-                    .request(crate::tone3000::Request::SetFilter(pod_tone3000::Filter {
-                        format: pod_tone3000::Format::Nam,
-                        a2: true,
-                    }));
+                let into = openrig_tone3000::Placement { slot: slot.min(15) as usize, unit: nam_unit & 1 };
+                self.ui.tone3000.open_for(openrig_tone3000::Format::Nam, into);
                 self.tone3000.rescan();
             }
             Intent::Tonex(ti) => self.tonex.apply(ti),
@@ -834,6 +870,28 @@ impl TonexOneRig {
                 self.tonex.cancel_stock_backup();
                 self.fw_boot.backup_notice =
                     Some("Backup cancelled (read-only — nothing was written to flash).".into());
+            }
+            Intent::FirmwareSettleBackup(path, keep) => {
+                use crate::flash_backup::BackupStatus;
+                let res = if keep {
+                    pod_midi::tonex_flash::keep_backup(&path)
+                } else {
+                    pod_midi::tonex_flash::discard_backup(&path)
+                };
+                match res {
+                    Ok(()) => {
+                        if let Some(job) = self.tonex.backup_job.as_ref() {
+                            if matches!(job.status(), BackupStatus::NeedsOk { path: ref p, .. } if *p == path) {
+                                job.settle(BackupStatus::Idle);
+                            }
+                        }
+                        self.fw_boot.refresh_backup_status();
+                        self.fw_boot.backup_notice = (!keep).then(|| {
+                            "Backup discarded. Run Backup Now to read the flash again.".to_string()
+                        });
+                    }
+                    Err(e) => self.fw_boot.backup_notice = Some(e),
+                }
             }
             Intent::FirmwareShowBackupFile(path) => {
                 if let Err(e) = openrig_core::store::show_in_folder(&path) {

@@ -338,7 +338,16 @@ fn rows(
             .inner_margin(egui::Margin::symmetric(4, 1))
             .corner_radius(4.0)
             .fill(if pressed { color.gamma_multiply(0.28) } else { Color32::TRANSPARENT });
-        frame.show(ui, |ui| ui.horizontal(|ui| {
+        // A phone wraps a row (light, press, by value) rather than running off the screen.
+        let compact = crate::layout::get(ui.ctx()).compact();
+        let row = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            if compact {
+                ui.horizontal_wrapped(|ui| add(ui));
+            } else {
+                ui.horizontal(|ui| add(ui));
+            }
+        };
+        frame.show(ui, |ui| row(ui, &mut |ui: &mut egui::Ui| {
             ui.label(RichText::new(format!("[{}]", m.trigger)).monospace().strong().size(11.5).color(color));
             ui.label(RichText::new(format!("→ {}", m.action)).size(11.5));
             if let Some(note) = app_only(i) {
@@ -362,6 +371,10 @@ fn rows(
                     Press::Tap => "tap",
                     Press::Hold => "hold",
                 };
+                // A combo box doesn't wrap by itself: on a phone, start a new line when it won't fit.
+                if compact && ui.available_size_before_wrap().x < 54.0 + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + 8.0 {
+                    ui.end_row();
+                }
                 egui::ComboBox::from_id_salt(("openrig-pill-press", i))
                     .selected_text(RichText::new(short(*p)).size(10.5))
                     .width(54.0)
@@ -398,7 +411,7 @@ fn quick_maps(ui: &mut egui::Ui, q: &mut QuickMaps) {
     for (i, item) in q.items.iter().enumerate() {
         let ch_id = ui.id().with(("openrig-quick-map-ch", i));
         let mut ch: Option<u8> = ui.data(|d| d.get_temp(ch_id)).unwrap_or(Some(0));
-        ui.horizontal(|ui| {
+        let mut add = |ui: &mut egui::Ui| {
             ui.label(RichText::new(&item.label).size(11.5));
             let ch_text = |c: Option<u8>| c.map(|c| format!("ch {}", c + 1)).unwrap_or_else(|| "any channel".into());
             egui::ComboBox::from_id_salt(ch_id).selected_text(ch_text(ch)).width(96.0).show_ui(ui, |ui| {
@@ -410,7 +423,13 @@ fn quick_maps(ui: &mut egui::Ui, q: &mut QuickMaps) {
             if ui.small_button("Apply").clicked() {
                 q.picked = Some((i, ch));
             }
-        });
+        };
+        // A phone wraps the row rather than running off the screen.
+        if crate::layout::get(ui.ctx()).compact() {
+            ui.horizontal_wrapped(|ui| add(ui));
+        } else {
+            ui.horizontal(|ui| add(ui));
+        }
         ui.data_mut(|d| d.insert_temp(ch_id, ch));
         egui::CollapsingHeader::new(RichText::new("What it maps").size(10.5).color(theme::MUTED))
             .id_salt(("openrig-quick-map-detail", i))
@@ -506,94 +525,7 @@ pub fn mapping_pills_with_section(
         _ => theme::OK,
     };
     ui.menu_button(RichText::new(midi_text).size(12.0).color(midi_color), |ui| {
-        if s.midi_device.is_some() {
-            let how = crate::layout::get(ui.ctx()).hint(
-                "Right-click any preset, block, knob or button → Learn MIDI… or Assign MIDI manually…",
-                "Long-press any preset, block, knob or button → Learn MIDI… or Assign MIDI manually…",
-            );
-            ui.label(RichText::new(how).size(11.5).color(theme::MUTED));
-            if let Some(m) = mem {
-                let text = format!(
-                    "{} of {} mappings stored on the {}: these work without the computer.",
-                    m.used(),
-                    m.capacity,
-                    m.device
-                );
-                ui.label(RichText::new(text).size(11.5).color(if m.is_full() { theme::WARN } else { theme::MUTED }));
-            }
-            if let Some(x) = extra.as_deref_mut() {
-                let hint = x.hint.clone();
-                if let Some(d) = x.default_light.as_mut() {
-                    let mut apply = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Default light").size(11.5)).on_hover_text(format!(
-                            "Used by every mapping that has no light values of its own.
-{hint}"
-                        ));
-                        ui.label(RichText::new("on").size(10.5).color(theme::MUTED));
-                        ui.add(egui::DragValue::new(&mut d.on).range(0..=127).speed(0.2));
-                        ui.label(RichText::new("off").size(10.5).color(theme::MUTED));
-                        ui.add(egui::DragValue::new(&mut d.off).range(0..=127).speed(0.2));
-                        apply = ui
-                            .small_button("Apply to all")
-                            .on_hover_text("Every mapping goes back to the default light (removes the values set per mapping).")
-                            .clicked();
-                    });
-                    x.apply_default_to_all |= apply;
-                }
-            }
-            if let Some(name) = extra.as_ref().and_then(|x| x.pressed_unmapped.as_ref()) {
-                ui.label(RichText::new(format!("Just pressed: {name} · not mapped")).size(11.5).color(theme::WARN));
-            }
-            if !s.midi.is_empty() {
-                ui.separator();
-                let app_only = |i: usize| {
-                    let m = mem?;
-                    (!m.stored.get(i).copied().unwrap_or(true)).then(|| {
-                        format!(
-                            "Not stored on the {0} (its memory is full, or the {0} can't do this by itself): works only while this app is running.",
-                            m.device
-                        )
-                    })
-                };
-                rows(ui, &s.midi, theme::CYAN, PillAction::ForgetMidi, app_only, extra.as_deref_mut(), switches.as_deref_mut(), &mut picked);
-                ui.separator();
-            }
-            if let Some(q) = quick.as_deref_mut().filter(|q| !q.items.is_empty()) {
-                quick_maps(ui, q);
-                ui.separator();
-            }
-            if s.midi_displays
-                && ui
-                    .button("Send to controller displays…")
-                    .on_hover_text("Send the preset name, its number and on/off states to controllers with a display or lights, on any MIDI output.")
-                    .clicked()
-            {
-                picked = Some(PillAction::ControllerDisplays);
-            }
-            if s.midi_files {
-                if ui.button("Export mappings…").clicked() {
-                    picked = Some(PillAction::ExportMidi);
-                }
-                if ui.button("Import mappings…").clicked() {
-                    picked = Some(PillAction::ImportMidi);
-                }
-            }
-            if !s.midi.is_empty() && ui.button("Clear all MIDI mappings").clicked() {
-                picked = Some(PillAction::ClearMidi);
-            }
-        }
-        let mut close = false;
-        if let Some(section) = section.as_mut() {
-            if s.midi_device.is_some() {
-                ui.separator();
-            }
-            close = section(ui);
-            ui.separator();
-        }
-        if ui.button("Look for a controller again").clicked() {
-            picked = Some(PillAction::ReconnectMidi);
-        }
+        let close = midi_body(ui, s, mem, extra.as_deref_mut(), switches.as_deref_mut(), quick.as_deref_mut(), section.as_mut(), &mut picked);
         if close || picked.as_ref().is_some_and(|p| !p.keeps_list_open()) || quick.as_ref().is_some_and(|q| q.picked.is_some()) {
             ui.close_menu();
         }
@@ -610,19 +542,7 @@ pub fn mapping_pills_with_section(
     let key_text = if n > 0 { format!("Keys ({n})") } else { "Keys".to_string() };
     let key_color = if n > 0 { theme::CYAN } else { theme::MUTED };
     ui.menu_button(RichText::new(key_text).size(12.0).color(key_color), |ui| {
-        let how = crate::layout::get(ui.ctx()).hint(
-            "Right-click any preset, block or button → Map Keyboard Key…",
-            "Long-press any preset, block or button → Map Keyboard Key…",
-        );
-        ui.label(RichText::new(how).size(11.5).color(theme::MUTED));
-        if n > 0 {
-            ui.separator();
-            rows(ui, &s.keys, theme::OK, PillAction::ForgetKey, |_| None, None, None, &mut picked);
-            ui.separator();
-            if ui.button("Clear all key mappings").clicked() {
-                picked = Some(PillAction::ClearKeys);
-            }
-        }
+        keys_body(ui, s, &mut picked);
         if picked.as_ref().is_some_and(|p| !p.keeps_list_open()) {
             ui.close_menu();
         }
@@ -631,6 +551,129 @@ pub fn mapping_pills_with_section(
     .response
     .on_hover_text("Keyboard key mappings · right-click any control to bind a key");
     picked
+}
+
+/// What the MIDI pill's list holds, drawn into `ui` (a menu or the Controllers panel): how to map,
+/// the device's memory, the default light, the mappings, Quick setup, displays, export / import,
+/// clear, the app's `section` and "Look for a controller again". Returns `true` when the section
+/// asks to close (it opened a window).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn midi_body(
+    ui: &mut egui::Ui,
+    s: &MappingSummary,
+    mem: Option<&DeviceMidiMemory>,
+    mut extra: Option<&mut MidiRows>,
+    mut switches: Option<&mut [Option<bool>]>,
+    mut quick: Option<&mut QuickMaps>,
+    section: Option<&mut MidiMenuSection>,
+    picked: &mut Option<PillAction>,
+) -> bool {
+    if s.midi_device.is_some() {
+        let how = crate::layout::get(ui.ctx()).hint(
+            "Right-click any preset, block, knob or button → Learn MIDI… or Assign MIDI manually…",
+            "Long-press any preset, block, knob or button → Learn MIDI… or Assign MIDI manually…",
+        );
+        ui.label(RichText::new(how).size(11.5).color(theme::MUTED));
+        if let Some(m) = mem {
+            let text = format!(
+                "{} of {} mappings stored on the {}: these work without the computer.",
+                m.used(),
+                m.capacity,
+                m.device
+            );
+            ui.label(RichText::new(text).size(11.5).color(if m.is_full() { theme::WARN } else { theme::MUTED }));
+        }
+        if let Some(x) = extra.as_deref_mut() {
+            let hint = x.hint.clone();
+            if let Some(d) = x.default_light.as_mut() {
+                let mut apply = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Default light").size(11.5)).on_hover_text(format!(
+                        "Used by every mapping that has no light values of its own.
+{hint}"
+                    ));
+                    ui.label(RichText::new("on").size(10.5).color(theme::MUTED));
+                    ui.add(egui::DragValue::new(&mut d.on).range(0..=127).speed(0.2));
+                    ui.label(RichText::new("off").size(10.5).color(theme::MUTED));
+                    ui.add(egui::DragValue::new(&mut d.off).range(0..=127).speed(0.2));
+                    apply = ui
+                        .small_button("Apply to all")
+                        .on_hover_text("Every mapping goes back to the default light (removes the values set per mapping).")
+                        .clicked();
+                });
+                x.apply_default_to_all |= apply;
+            }
+        }
+        if let Some(name) = extra.as_ref().and_then(|x| x.pressed_unmapped.as_ref()) {
+            ui.label(RichText::new(format!("Just pressed: {name} · not mapped")).size(11.5).color(theme::WARN));
+        }
+        if !s.midi.is_empty() {
+            ui.separator();
+            let app_only = |i: usize| {
+                let m = mem?;
+                (!m.stored.get(i).copied().unwrap_or(true)).then(|| {
+                    format!(
+                        "Not stored on the {0} (its memory is full, or the {0} can't do this by itself): works only while this app is running.",
+                        m.device
+                    )
+                })
+            };
+            rows(ui, &s.midi, theme::CYAN, PillAction::ForgetMidi, app_only, extra.as_deref_mut(), switches.as_deref_mut(), picked);
+            ui.separator();
+        }
+        if let Some(q) = quick.as_deref_mut().filter(|q| !q.items.is_empty()) {
+            quick_maps(ui, q);
+            ui.separator();
+        }
+        if s.midi_displays
+            && ui
+                .button("Send to controller displays…")
+                .on_hover_text("Send the preset name, its number and on/off states to controllers with a display or lights, on any MIDI output.")
+                .clicked()
+        {
+            *picked = Some(PillAction::ControllerDisplays);
+        }
+        if s.midi_files {
+            if ui.button("Export mappings…").clicked() {
+                *picked = Some(PillAction::ExportMidi);
+            }
+            if ui.button("Import mappings…").clicked() {
+                *picked = Some(PillAction::ImportMidi);
+            }
+        }
+        if !s.midi.is_empty() && ui.button("Clear all MIDI mappings").clicked() {
+            *picked = Some(PillAction::ClearMidi);
+        }
+    }
+    let mut close = false;
+    if let Some(section) = section {
+        if s.midi_device.is_some() {
+            ui.separator();
+        }
+        close = section(ui);
+        ui.separator();
+    }
+    if ui.button("Look for a controller again").clicked() {
+        *picked = Some(PillAction::ReconnectMidi);
+    }
+    close
+}
+
+/// What the Keys pill's list holds: how to map a key, the key mappings and "Clear all".
+pub(crate) fn keys_body(ui: &mut egui::Ui, s: &MappingSummary, picked: &mut Option<PillAction>) {
+    let how = crate::layout::get(ui.ctx()).hint(
+        "Right-click any preset, block or button → Map Keyboard Key…",
+        "Long-press any preset, block or button → Map Keyboard Key…",
+    );
+    ui.label(RichText::new(how).size(11.5).color(theme::MUTED));
+    if !s.keys.is_empty() {
+        ui.separator();
+        rows(ui, &s.keys, theme::OK, PillAction::ForgetKey, |_| None, None, None, picked);
+        ui.separator();
+        if ui.button("Clear all key mappings").clicked() {
+            *picked = Some(PillAction::ClearKeys);
+        }
+    }
 }
 
 /// Asked before learning a MIDI mapping when the hardware's mapping memory is full: the mapping can

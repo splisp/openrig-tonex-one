@@ -79,6 +79,14 @@ int  usb_midi_tx_idle(void);
  * Safe to call inside a SysEx handler without triggering MIDI RX re-entrancy! */
 void usb_midi_flush_tx(uint32_t timeout_ms);
 
+/* One step of usb_midi_flush_tx: takes a finished MIDI IN transfer and starts the next batch.
+ * Lets a long SysEx stream keep the line busy while the caller prepares the next message. */
+void usb_midi_tx_service(void);
+
+/* Waits until the TX queue has room for a `len`-byte SysEx (or timeout_ms elapses), without
+ * draining it: the message before keeps sending meanwhile. 1 = room. */
+int  usb_midi_wait_room(int len, uint32_t timeout_ms);
+
 const usb_stats_t *usb_dev_stats(void);
 
 #endif /* TONEX_USB_DEV_H */

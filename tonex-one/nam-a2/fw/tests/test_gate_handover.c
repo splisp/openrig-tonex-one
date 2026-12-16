@@ -20,6 +20,7 @@ void *sdram_alloc(size_t n) { return calloc(1, n); }
 void comp_reset(comp_state_t *st) { memset(st, 0, sizeof *st); }
 void acoustic_reset_slot(int slot_idx) { (void)slot_idx; }
 void feedback_reset_slot(int slot_idx) { (void)slot_idx; }
+void dyneq_reset_slot(int slot_idx) { (void)slot_idx; }
 
 /* ---- helpers -------------------------------------------------------------------------- */
 static int g_failed;

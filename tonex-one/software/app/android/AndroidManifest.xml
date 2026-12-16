@@ -39,7 +39,7 @@
         android:extractNativeLibs="false"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
         <!-- The app is Rust (eframe on android-activity). Core's OpenRigActivity, a NativeActivity,
              adds the Java side (file picker, browser, Back); the APK also carries openrig-midi's

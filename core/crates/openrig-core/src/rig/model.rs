@@ -177,17 +177,30 @@ impl FlowView {
         self.blocks.iter().find(|b| b.id == id)
     }
 
-    /// True when `b` is shown with "Active Only": it's on, or it's the selected one (so the block
-    /// being edited never vanishes from under the user).
-    pub fn is_active(&self, b: &BlockTile) -> bool {
-        b.enabled || self.selected == Some(NodeId::Block(b.id))
+    /// True when `b` is shown with "Active Only": it's on, or it's `keep`, the selected block that
+    /// was on while Active Only showed it ([`FlowView::active_only_keep`]): turned off while you
+    /// edit it, it stays until you pick another. A block that was already off when Active Only
+    /// came on is hidden even when it's selected (#60).
+    pub fn is_active(&self, b: &BlockTile, keep: Option<BlockId>) -> bool {
+        b.enabled || keep == Some(b.id)
+    }
+
+    /// Which off block "Active Only" keeps on screen, given the one it kept last frame (`prev`):
+    /// the selected block if it's on (remembered for when it's turned off), or if it was kept
+    /// before; nothing otherwise.
+    pub fn active_only_keep(&self, prev: Option<BlockId>) -> Option<BlockId> {
+        let NodeId::Block(id) = self.selected? else {
+            return None;
+        };
+        let b = self.block(id)?;
+        (b.enabled || prev == Some(id)).then_some(id)
     }
 
     /// The same chain with only its active blocks ([`FlowView::is_active`]), and how many it hid.
     /// IN, OUT, SPLIT, MERGE and the lanes always stay.
-    pub fn active_only(&self) -> (FlowView, usize) {
+    pub fn active_only(&self, keep: Option<BlockId>) -> (FlowView, usize) {
         let mut v = self.clone();
-        v.blocks.retain(|b| self.is_active(b));
+        v.blocks.retain(|b| self.is_active(b, keep));
         let hidden = self.blocks.len() - v.blocks.len();
         (v, hidden)
     }
@@ -404,8 +417,17 @@ mod tests {
             layout: FlowLayout::Serial,
             selected: Some(NodeId::Block(3)),
         };
-        let (active, hidden) = view.active_only();
-        assert_eq!((active.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), hidden), (vec![1, 3, 4], 1), "the selected block stays");
+        // #60: block 3 was already off when it was selected: Active Only hides it too.
+        assert_eq!(view.active_only_keep(None), None);
+        let (active, hidden) = view.active_only(None);
+        assert_eq!((active.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), hidden), (vec![1, 4], 2), "an off block goes, selected or not");
+        // Turned off while Active Only showed it (kept last frame): it stays until another is picked.
+        assert_eq!(view.active_only_keep(Some(3)), Some(3));
+        let (active, _) = view.active_only(Some(3));
+        assert_eq!(active.blocks.iter().map(|b| b.id).collect::<Vec<_>>(), vec![1, 3, 4], "the block being edited stays");
+        let on_selected = FlowView { selected: Some(NodeId::Block(4)), ..view.clone() };
+        assert_eq!(on_selected.active_only_keep(Some(3)), Some(4), "picking another block lets the old one go");
+        assert_eq!(FlowView { selected: Some(NodeId::Input), ..view.clone() }.active_only_keep(Some(3)), None);
 
         let drawn = |active_only: bool| {
             let ctx = egui::Context::default();
@@ -417,6 +439,6 @@ mod tests {
             host.0.into_inner()
         };
         assert_eq!(drawn(false), vec![1, 2, 3, 4]);
-        assert_eq!(drawn(true), vec![1, 3, 4]);
+        assert_eq!(drawn(true), vec![1, 4], "#60: the selected block was already off");
     }
 }
