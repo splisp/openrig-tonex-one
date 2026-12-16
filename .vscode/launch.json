@@ -1,19 +1,28 @@
 {
-  "version": "2.0.0",
-  "tasks": [
+  "version": "0.2.0",
+  "configurations": [
     {
-      "label": "cargo build (release, as README)",
-      "type": "shell",
-      "command": "cargo build --release --manifest-path tonex-one/software/Cargo.toml -p tonex-one-software",
-      "group": { "kind": "build", "isDefault": true },
-      "problemMatcher": ["$rustc"]
+      "name": "Debug OpenRig (dev profile)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "build",
+          "--manifest-path", "tonex-one/software/Cargo.toml",
+          "--bin", "tonex-one-software",
+          "--package", "tonex-one-software"
+        ],
+        "filter": { "name": "tonex-one-software", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}/tonex-one/software"
     },
     {
-      "label": "cargo test (core crates)",
-      "type": "shell",
-      "command": "cargo test --manifest-path core/Cargo.toml -p openrig-audio -p openrig-core -p openrig-midi -p openrig-fx -p openrig-nam",
-      "group": "test",
-      "problemMatcher": ["$rustc"]
+      "name": "Debug existing release exe",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/tonex-one/software/target/release/tonex-one-software.exe",
+      "cwd": "${workspaceFolder}/tonex-one/software"
     }
   ]
 }

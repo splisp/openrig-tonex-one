@@ -1,6 +1,7 @@
 {
   "version": "2.0.0",
   "tasks": [
+    // ---------------------------------------------------------------- Windows ------------------
     {
       "label": "cargo build (release, as README)",
       "type": "shell",
@@ -14,6 +15,48 @@
       "command": "cargo test --manifest-path core/Cargo.toml -p openrig-audio -p openrig-core -p openrig-midi -p openrig-fx -p openrig-nam",
       "group": "test",
       "problemMatcher": ["$rustc"]
-    }
-  ]
+    },
+
+    // ---------------------------------------------------------------- Android ------------------
+    {
+      "label": "android: build APK",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "tonex-one/software/scripts/build-android-app.ps1"
+      ],
+      "options": { "cwd": "${workspaceFolder}/tonex-one/software" },
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "android: build APK and install",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "tonex-one/software/scripts/build-android-app.ps1",
+        "-Install"
+      ],
+      "options": { "cwd": "${workspaceFolder}/tonex-one/software" },
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "android: build APK without TONE3000 key",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "tonex-one/software/scripts/build-android-app.ps1",
+        "-AllowNoKey"
+      ],
+      "options": { "cwd": "${workspaceFolder}/tonex-one/software" },
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    }]
 }
